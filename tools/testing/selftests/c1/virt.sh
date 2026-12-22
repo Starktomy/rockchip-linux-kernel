@@ -18,6 +18,9 @@ if grep -qx 'CONFIG_WLAN_VENDOR_QCWCN=y' "$out/.config"; then
         "$here/radio.c" -o "$v/c1-radio"
     radio_spec="file /c1-radio $v/c1-radio 0755 0 0"
 fi
+if grep -qx 'CONFIG_XH2A_DRV=y' "$out/.config"; then
+    flags+=(-DC1_XH2A)
+fi
 if grep -qx 'CONFIG_LGINPUT=y' "$out/.config"; then
     flags+=(-DC1_INPUT)
     "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \

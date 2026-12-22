@@ -43,6 +43,32 @@ static void run_test(const char *path, const char *arg, int expected)
 	REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == expected);
 }
 
+#ifdef C1_XH2A
+static void xh2a_no_card(void)
+{
+	const unsigned int commands[] = {0x401863a0, 0x401863a1};
+	unsigned long long request[3] = {0};
+	struct stat st;
+	char count[4];
+	int fd = opened("/sys/class/xh2a_ctl/xh2a_ctl0/detected_functions", O_RDONLY);
+
+	REQUIRE(read(fd, count, sizeof(count)) == 2 && !memcmp(count, "0\n", 2));
+	close(fd);
+	fd = opened("/dev/xh2a_ctl0", O_RDWR);
+	REQUIRE(!fstat(fd, &st) && S_ISCHR(st.st_mode) && (st.st_mode & 0777) == 0660);
+	for (int i = 0; i < 2; i++) {
+		request[0] = 0;
+		REQUIRE(!ioctl(fd, commands[i], request));
+		request[0] = 1;
+		REQUIRE(ioctl(fd, commands[i], request) == -1 && errno == ENODEV);
+		REQUIRE(ioctl(fd, commands[i], NULL) == -1 && errno == EFAULT);
+	}
+	REQUIRE(ioctl(fd, _IO('c', 0xa0), request) == -1 && errno == ENOTTY);
+	close(fd);
+	puts("C1-OK xh2a: no card, empty lock/unlock, absent device and ABI errors");
+}
+#endif
+
 static void dm(int ctl, unsigned long cmd)
 {
 	union {
@@ -246,6 +272,9 @@ int main(void)
 	REQUIRE(!unlink("/dev/myinput29"));
 	run_test("/c1-input-map", "29", 1);
 	puts("C1-VM map: slots 0/15/29, rejected 30 and missing controller");
+#endif
+#ifdef C1_XH2A
+	xh2a_no_card();
 #endif
 	storage();
 	puts("C1-VIRT-PASS");

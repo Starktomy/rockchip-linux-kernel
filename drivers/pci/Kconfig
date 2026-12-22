@@ -290,4 +290,14 @@ source "drivers/pci/controller/Kconfig"
 source "drivers/pci/endpoint/Kconfig"
 source "drivers/pci/switch/Kconfig"
 
+config XH2A_DRV
+	bool "C1 Houmo XH2A inventory and no-card control ABI"
+	depends on PCI && SYSFS
+	help
+	  Provide the C1 xh2a_ctl0 control device and read-only XH2A
+	  PCI function count. Support empty and absent device requests.
+	  This is not a transport driver: it does not bind PCI functions,
+	  perform DMA or reserve accelerators. Do not enable alongside a
+	  vendor XH2A driver. If unsure, say N.
+
 endif
