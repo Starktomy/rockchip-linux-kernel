@@ -35,3 +35,15 @@ config DMABUF_HEAPS_PAGE_POOL
 	help
 	  Keep zeroed pages of each allocation order and DMA zone for reuse.
 	  A shrinker releases the cached pages under memory pressure.
+
+config ION
+	bool "Android ION allocation compatibility for system DMA heaps"
+	depends on ARM64 && DMABUF_HEAPS_SYSTEM && DMABUF_HEAPS_C1
+	select ION_SYSTEM_HEAP
+	help
+	  Provide the handle-free ION query and allocation ioctls for legacy
+	  clients of the system and physically contiguous system heaps.
+	  New applications should open /dev/dma_heap/* directly.
+
+config ION_SYSTEM_HEAP
+	bool

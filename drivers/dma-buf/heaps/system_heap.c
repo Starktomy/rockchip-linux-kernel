@@ -22,6 +22,7 @@
 #include <linux/vmalloc.h>
 
 #include "page_pool.h"
+#include "system_heap.h"
 
 struct system_heap_type {
 	const char *name;
@@ -512,10 +513,10 @@ static struct page *alloc_largest_available(unsigned long size,
 	return NULL;
 }
 
-static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
+static struct dma_buf *system_heap_allocate(struct dma_heap *heap,
 					       unsigned long len,
 					       unsigned long fd_flags,
-					       unsigned long heap_flags)
+					       bool contiguous)
 {
 	struct system_heap_type *type = dma_heap_get_drvdata(heap);
 	struct system_heap_buffer *buffer;
@@ -554,12 +555,22 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 			goto free_buffer;
 		}
 
-		page = alloc_largest_available(size_remaining, max_order, type->dma32);
+		if (contiguous) {
+			unsigned int order = get_order(len);
+
+			if (order >= MAX_ORDER)
+				goto free_buffer;
+			page = alloc_pages(GFP_HIGHUSER | __GFP_ZERO | __GFP_COMP |
+					   __GFP_NOWARN | __GFP_NORETRY, order);
+		} else {
+			page = alloc_largest_available(size_remaining, max_order,
+						       type->dma32);
+		}
 		if (!page)
 			goto free_buffer;
 
 		list_add_tail(&page->lru, &pages);
-		size_remaining -= page_size(page);
+		size_remaining -= min(size_remaining, page_size(page));
 		max_order = compound_order(page);
 		i++;
 	}
@@ -570,7 +581,7 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 
 	sg = table->sgl;
 	list_for_each_entry_safe(page, tmp_page, &pages, lru) {
-		sg_set_page(sg, page, page_size(page), 0);
+		sg_set_page(sg, page, min(len, page_size(page)), 0);
 		sg = sg_next(sg);
 		list_del(&page->lru);
 	}
@@ -618,6 +629,22 @@ free_buffer:
 
 	return ERR_PTR(ret);
 }
+
+static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
+					       unsigned long len,
+					       unsigned long fd_flags,
+					       unsigned long heap_flags)
+{
+	return system_heap_allocate(heap, len, fd_flags, false);
+}
+
+#ifdef CONFIG_ION_SYSTEM_HEAP
+/* Only called for the normal system and system-uncached heaps. */
+struct dma_buf *system_heap_alloc_contiguous(struct dma_heap *heap, size_t len)
+{
+	return system_heap_allocate(heap, len, O_RDWR | O_CLOEXEC, true);
+}
+#endif
 
 static const struct dma_heap_ops system_heap_ops = {
 	.allocate = system_heap_do_allocate,
