@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 config TRACE_GPU_MEM
-	bool
+	bool "GPU memory usage tracepoint"
+	depends on TRACING
+	help
+	  Export the gpu_mem_total tracepoint to GPU drivers such as Mali.
+	  Records device and process totals for Android GPU accounting.
