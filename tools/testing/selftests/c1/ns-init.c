@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Only for a fresh, diskless reference VM using the historical unshare ABI. */
 #define _GNU_SOURCE
-#include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
-#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <unistd.h>
+#include "ns-test.h"
 
 #define SE "/sys/fs/selinux"
-#define MUST(e) do { if (!(e)) { \
-	printf("NS-FAIL pid=%d line=%d %s errno=%d\n", getpid(), __LINE__, #e, errno); \
-	if (getpid() == 1) reboot(RB_POWER_OFF); \
-	_exit(1); } } while (0)
 
 static dev_t se_dev(void)
 {
@@ -241,6 +234,7 @@ static void second_stage(void)
 	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
 	MUST(chmod("/target", 0600) == -1 && errno == EACCES);
 	MUST(unlink("/target") == -1 && errno == EACCES);
+	binder_test();
 	_exit(0);
 }
 #endif

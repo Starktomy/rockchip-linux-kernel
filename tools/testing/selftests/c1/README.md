@@ -40,8 +40,14 @@ initramfs files without a network interface or host device passthrough.
   A second test creates real PID and mount namespaces, starts the wrapper
   below, and checks the first mount and two execs with a stand-in for init.
   With only the host slot available, the wrapper must stop before init.
+  Under the synthetic enforcing policy, the second stage registers separate
+  context managers on binder1 and binder4. A separate process checks that
+  duplicate registrations return EBUSY, then calls each manager. The test
+  validates sender PID translation, transferred file identity, denied chmod
+  through that descriptor, reply data and transaction completion.
   Optional: set `C1_TEST_POLICY` to a local binary policy smaller than
-  1 MiB to test loading inside an additional enforcing guest namespace.
+  1 MiB to test loading in the first stage instead of running the synthetic
+  second stage and Binder checks.
   No Android policy or firmware is included. A successful load does not
   establish Android boot or complete policy coverage.
 

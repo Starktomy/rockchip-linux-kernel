@@ -12,7 +12,7 @@ flags=()
 pass=C1-NS-REFERENCE-PASS
 cpus=1
 if grep -q '^6\.1\.141' "$out/include/config/kernel.release"; then
-    flags+=(-DC1_NS61)
+    flags+=(-DC1_NS61 "$here/binder.c")
     pass=C1-NS61-PASS
     cpus=2
 fi
@@ -54,7 +54,7 @@ if [[ -n ${C1_TEST_POLICY:-} ]]; then
 fi
 "$out/usr/gen_init_cpio" "$v/spec" | gzip -1 > "$v/ramfs.gz"
 sha256sum "$out/arch/arm64/boot/Image"
-timeout 35 qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3,accel=tcg \
+timeout 60 qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3,accel=tcg \
     -cpu cortex-a76 -smp "$cpus" -m 768 -nodefaults -no-reboot -display none \
     -serial stdio -monitor none -nic none -kernel "$out/arch/arm64/boot/Image" \
     -initrd "$v/ramfs.gz" -append 'console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=1 enforcing=1' \
@@ -62,7 +62,9 @@ timeout 35 qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3,acc
 grep -q "^$pass" "$v/console"
 if [[ -n ${C1_TEST_POLICY:-} ]]; then
     grep -q '^NS-OK supplied binary policy loaded' "$v/console"
+elif [[ $pass == C1-NS61-PASS ]]; then
+    grep -Fq 'NS-OK binder1 + binder4:' "$v/console"
 fi
-if grep -Eq 'NS-FAIL|Kernel panic|BUG:|WARNING: CPU:|Oops:' "$v/console"; then
+if grep -Eq 'NS-FAIL|Kernel panic|BUG:|WARNING: CPU:|Oops:|undelivered TRANSACTION_COMPLETE' "$v/console"; then
     exit 1
 fi
