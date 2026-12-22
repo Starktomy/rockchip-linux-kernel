@@ -28,3 +28,10 @@ config DMABUF_HEAPS_C1
 	  Add system-dma32 and system-uncached-dma32, and export the
 	  default CMA area as cma and cma-uncached on C1. Requires a
 	  default CMA area on the target board.
+
+config DMABUF_HEAPS_PAGE_POOL
+	bool "Reclaimable system DMA heap page pools"
+	depends on DMABUF_HEAPS_SYSTEM && ARM64
+	help
+	  Keep zeroed pages of each allocation order and DMA zone for reuse.
+	  A shrinker releases the cached pages under memory pressure.

@@ -21,6 +21,8 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
+#include "page_pool.h"
+
 struct system_heap_type {
 	const char *name;
 	bool uncached;
@@ -71,6 +73,39 @@ static gfp_t order_flags[] = {HIGH_ORDER_GFP, HIGH_ORDER_GFP, LOW_ORDER_GFP};
  */
 static const unsigned int orders[] = {8, 4, 0};
 #define NUM_ORDERS ARRAY_SIZE(orders)
+
+/* Cached and WC buffers share a pool, but never cross the DMA32 boundary. */
+static struct dmabuf_page_pool *pools[2][NUM_ORDERS];
+
+static gfp_t system_heap_gfp(unsigned int i, bool dma32)
+{
+	gfp_t flags = order_flags[i];
+
+	if (dma32)
+		flags = (flags & ~__GFP_HIGHMEM) | GFP_DMA32;
+	return flags;
+}
+
+static void system_heap_recycle(struct dma_heap *heap, struct page *page)
+{
+	struct system_heap_type *type = dma_heap_get_drvdata(heap);
+	unsigned int order = compound_order(page);
+	unsigned int i, j;
+
+	if (IS_ENABLED(CONFIG_DMABUF_HEAPS_PAGE_POOL)) {
+		for (i = 0; i < NUM_ORDERS; i++) {
+			struct dmabuf_page_pool *pool = pools[type->dma32][i];
+
+			if (orders[i] != order || !pool)
+				continue;
+			for (j = 0; j < (1U << order); j++)
+				clear_highpage(nth_page(page, j));
+			dmabuf_page_pool_free(pool, page);
+			return;
+		}
+	}
+	__free_pages(page, order);
+}
 
 static struct sg_table *dup_sg_table(struct sg_table *table)
 {
@@ -427,7 +462,7 @@ static void system_heap_dma_buf_release(struct dma_buf *dmabuf)
 	for_each_sgtable_sg(table, sg, i) {
 		struct page *page = sg_page(sg);
 
-		__free_pages(page, compound_order(page));
+		system_heap_recycle(buffer->heap, page);
 	}
 	sg_free_table(table);
 	kfree(buffer);
@@ -454,7 +489,6 @@ static struct page *alloc_largest_available(unsigned long size,
 					    unsigned int max_order, bool dma32)
 {
 	struct page *page;
-	gfp_t flags;
 	int i;
 
 	for (i = 0; i < NUM_ORDERS; i++) {
@@ -463,10 +497,10 @@ static struct page *alloc_largest_available(unsigned long size,
 		if (max_order < orders[i])
 			continue;
 
-		flags = order_flags[i];
-		if (dma32)
-			flags = (flags & ~__GFP_HIGHMEM) | GFP_DMA32;
-		page = alloc_pages(flags, orders[i]);
+		if (IS_ENABLED(CONFIG_DMABUF_HEAPS_PAGE_POOL) && pools[dma32][i])
+			page = dmabuf_page_pool_alloc(pools[dma32][i]);
+		else
+			page = alloc_pages(system_heap_gfp(i, dma32), orders[i]);
 		if (!page)
 			continue;
 		if (dma32 && page_to_phys(page) + page_size(page) - 1 > DMA_BIT_MASK(32)) {
@@ -593,6 +627,14 @@ static int system_heap_create(void)
 {
 	unsigned int i;
 
+	if (IS_ENABLED(CONFIG_DMABUF_HEAPS_PAGE_POOL)) {
+		unsigned int zone;
+
+		for (zone = 0; zone <= IS_ENABLED(CONFIG_DMABUF_HEAPS_C1); zone++)
+			for (i = 0; i < NUM_ORDERS; i++)
+				pools[zone][i] = dmabuf_page_pool_create(
+					system_heap_gfp(i, zone), orders[i]);
+	}
 	for (i = 0; i < ARRAY_SIZE(system_heaps); i++) {
 		struct system_heap_type *type = &system_heaps[i];
 		struct dma_heap_export_info info = {
