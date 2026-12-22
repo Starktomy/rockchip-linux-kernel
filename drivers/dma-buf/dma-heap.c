@@ -378,6 +378,37 @@ static char *dma_heap_devnode(struct device *dev, umode_t *mode)
 	return kasprintf(GFP_KERNEL, "dma_heap/%s", dev_name(dev));
 }
 
+#ifdef CONFIG_DMABUF_HEAPS_PAGE_POOL
+static ssize_t total_pools_kb_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	struct dma_heap *heap;
+	u64 total_pool_size = 0;
+
+	mutex_lock(&heap_list_lock);
+	list_for_each_entry(heap, &heap_list, list) {
+		if (heap->ops->get_pool_size)
+			total_pool_size += heap->ops->get_pool_size(heap);
+	}
+	mutex_unlock(&heap_list_lock);
+
+	return sysfs_emit(buf, "%llu\n", total_pool_size / 1024);
+}
+
+static struct kobj_attribute total_pools_kb_attr =
+	__ATTR_RO(total_pools_kb);
+
+static void __init dma_heap_publish_stats(void)
+{
+	struct kobject *kobj = kobject_create_and_add("dma_heap", kernel_kobj);
+
+	if (!kobj || sysfs_create_file(kobj, &total_pools_kb_attr.attr)) {
+		pr_warn("dma_heap: cannot publish pool statistics\n");
+		kobject_put(kobj);
+	}
+}
+#endif
+
 static int dma_heap_init(void)
 {
 	int ret;
@@ -392,6 +423,9 @@ static int dma_heap_init(void)
 		return PTR_ERR(dma_heap_class);
 	}
 	dma_heap_class->devnode = dma_heap_devnode;
+#ifdef CONFIG_DMABUF_HEAPS_PAGE_POOL
+	dma_heap_publish_stats();
+#endif
 
 	return 0;
 }

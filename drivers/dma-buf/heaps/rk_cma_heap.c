@@ -26,9 +26,12 @@
 #include <linux/vmalloc.h>
 #include <uapi/linux/dma-heap.h>
 
+#include "rk_heap.h"
+
 struct cma_heap {
 	struct dma_heap *heap;
 	struct cma *cma;
+	bool ready;
 };
 
 struct cma_heap_buffer {
@@ -107,7 +110,7 @@ static struct sg_table *cma_heap_map_dma_buf(struct dma_buf_attachment *attachme
 {
 	struct dma_heap_attachment *a = attachment->priv;
 	struct sg_table *table = &a->table;
-	int attrs = attachment->dma_map_attrs;
+	unsigned long attrs = attachment->dma_map_attrs;
 	int ret;
 
 	if (a->uncached)
@@ -115,7 +118,7 @@ static struct sg_table *cma_heap_map_dma_buf(struct dma_buf_attachment *attachme
 
 	ret = dma_map_sgtable(attachment->dev, table, direction, attrs);
 	if (ret)
-		return ERR_PTR(-ENOMEM);
+		return ERR_PTR(ret);
 	a->mapped = true;
 	return table;
 }
@@ -125,7 +128,7 @@ static void cma_heap_unmap_dma_buf(struct dma_buf_attachment *attachment,
 				   enum dma_data_direction direction)
 {
 	struct dma_heap_attachment *a = attachment->priv;
-	int attrs = attachment->dma_map_attrs;
+	unsigned long attrs = attachment->dma_map_attrs;
 
 	a->mapped = false;
 
@@ -191,10 +194,10 @@ static int cma_heap_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 	struct cma_heap_buffer *buffer = dmabuf->priv;
 	struct dma_heap_attachment *a;
 
+	mutex_lock(&buffer->lock);
 	if (buffer->vmap_cnt)
 		invalidate_kernel_vmap_range(buffer->vaddr, buffer->len);
 
-	mutex_lock(&buffer->lock);
 	list_for_each_entry(a, &buffer->attachments, list) {
 		if (!a->mapped)
 			continue;
@@ -211,10 +214,10 @@ static int cma_heap_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 	struct cma_heap_buffer *buffer = dmabuf->priv;
 	struct dma_heap_attachment *a;
 
+	mutex_lock(&buffer->lock);
 	if (buffer->vmap_cnt)
 		flush_kernel_vmap_range(buffer->vaddr, buffer->len);
 
-	mutex_lock(&buffer->lock);
 	list_for_each_entry(a, &buffer->attachments, list) {
 		if (!a->mapped)
 			continue;
@@ -230,7 +233,7 @@ static vm_fault_t cma_heap_vm_fault(struct vm_fault *vmf)
 	struct vm_area_struct *vma = vmf->vma;
 	struct cma_heap_buffer *buffer = vma->vm_private_data;
 
-	if (vmf->pgoff > buffer->pagecount)
+	if (vmf->pgoff >= buffer->pagecount)
 		return VM_FAULT_SIGBUS;
 
 	vmf->page = buffer->pages[vmf->pgoff];
@@ -274,31 +277,34 @@ static void *cma_heap_do_vmap(struct cma_heap_buffer *buffer)
 	return vaddr;
 }
 
-static void *cma_heap_vmap(struct dma_buf *dmabuf)
+static int cma_heap_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
 {
 	struct cma_heap_buffer *buffer = dmabuf->priv;
 	void *vaddr;
+	int ret = 0;
 
 	mutex_lock(&buffer->lock);
 	if (buffer->vmap_cnt) {
 		buffer->vmap_cnt++;
-		vaddr = buffer->vaddr;
+		iosys_map_set_vaddr(map, buffer->vaddr);
 		goto out;
 	}
 
 	vaddr = cma_heap_do_vmap(buffer);
-	if (IS_ERR(vaddr))
+	if (IS_ERR(vaddr)) {
+		ret = PTR_ERR(vaddr);
 		goto out;
-
+	}
 	buffer->vaddr = vaddr;
 	buffer->vmap_cnt++;
+	iosys_map_set_vaddr(map, buffer->vaddr);
 out:
 	mutex_unlock(&buffer->lock);
 
-	return vaddr;
+	return ret;
 }
 
-static void cma_heap_vunmap(struct dma_buf *dmabuf, void *vaddr)
+static void cma_heap_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
 {
 	struct cma_heap_buffer *buffer = dmabuf->priv;
 
@@ -308,6 +314,7 @@ static void cma_heap_vunmap(struct dma_buf *dmabuf, void *vaddr)
 		buffer->vaddr = NULL;
 	}
 	mutex_unlock(&buffer->lock);
+	iosys_map_clear(map);
 }
 
 static void cma_heap_dma_buf_release(struct dma_buf *dmabuf)
@@ -318,6 +325,7 @@ static void cma_heap_dma_buf_release(struct dma_buf *dmabuf)
 	if (buffer->vmap_cnt > 0) {
 		WARN(1, "%s: buffer still mapped in the kernel\n", __func__);
 		vunmap(buffer->vaddr);
+		buffer->vaddr = NULL;
 	}
 
 	/* free page list */
@@ -359,7 +367,10 @@ static struct dma_buf *cma_heap_do_allocate(struct dma_heap *heap,
 	struct dma_buf *dmabuf;
 	int ret = -ENOMEM;
 	pgoff_t pg;
-	dma_addr_t dma;
+
+	/* Pair with add_cma_heap after DMA device configuration. */
+	if (!smp_load_acquire(&cma_heap->ready))
+		return ERR_PTR(-EBUSY);
 
 	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
 	if (!buffer)
@@ -374,7 +385,7 @@ static struct dma_buf *cma_heap_do_allocate(struct dma_heap *heap,
 	if (align > CONFIG_CMA_ALIGNMENT)
 		align = CONFIG_CMA_ALIGNMENT;
 
-	cma_pages = cma_alloc(cma_heap->cma, pagecount, align, GFP_KERNEL);
+	cma_pages = cma_alloc(cma_heap->cma, pagecount, align, false);
 	if (!cma_pages)
 		goto free_buffer;
 
@@ -384,13 +395,10 @@ static struct dma_buf *cma_heap_do_allocate(struct dma_heap *heap,
 		struct page *page = cma_pages;
 
 		while (nr_clear_pages > 0) {
-			void *vaddr = kmap_atomic(page);
-
-			memset(vaddr, 0, PAGE_SIZE);
-			kunmap_atomic(vaddr);
+			clear_highpage(page);
 			/*
 			 * Avoid wasting time zeroing memory if the process
-			 * has been killed by by SIGKILL
+			 * has been killed by SIGKILL
 			 */
 			if (fatal_signal_pending(current))
 				goto free_cma;
@@ -414,6 +422,19 @@ static struct dma_buf *cma_heap_do_allocate(struct dma_heap *heap,
 	buffer->heap = cma_heap;
 	buffer->pagecount = pagecount;
 
+	/* Finish CPU zeroing before publishing a write-combined mapping. */
+	if (buffer->uncached) {
+		struct device *dev = dma_heap_get_dev(heap);
+		dma_addr_t dma;
+
+		dma = dma_map_page(dev, cma_pages, 0, size, DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(dev, dma)) {
+			ret = -EIO;
+			goto free_pages;
+		}
+		dma_unmap_page(dev, dma, size, DMA_BIDIRECTIONAL);
+	}
+
 	/* create the dmabuf */
 	exp_info.exp_name = dma_heap_get_name(heap);
 	exp_info.ops = &cma_heap_buf_ops;
@@ -424,13 +445,6 @@ static struct dma_buf *cma_heap_do_allocate(struct dma_heap *heap,
 	if (IS_ERR(dmabuf)) {
 		ret = PTR_ERR(dmabuf);
 		goto free_pages;
-	}
-
-	if (buffer->uncached) {
-		dma = dma_map_page(dma_heap_get_dev(heap), buffer->cma_pages, 0,
-			     buffer->pagecount * PAGE_SIZE, DMA_FROM_DEVICE);
-		dma_unmap_page(dma_heap_get_dev(heap), dma,
-			       buffer->pagecount * PAGE_SIZE, DMA_FROM_DEVICE);
 	}
 
 	return dmabuf;
@@ -460,29 +474,23 @@ static int cma_heap_get_phys(struct dma_heap *heap,
 	struct cma_heap *cma_heap = dma_heap_get_drvdata(heap);
 	struct cma_heap_buffer *buffer;
 	struct dma_buf *dmabuf;
+	int ret = -EINVAL;
 
-	phys->paddr = (__u64)-1;
-
-	if (IS_ERR_OR_NULL(phys))
-		return -EINVAL;
-
+	phys->paddr = U64_MAX;
 	dmabuf = dma_buf_get(phys->fd);
-	if (IS_ERR_OR_NULL(dmabuf))
+	if (IS_ERR(dmabuf))
 		return -EBADFD;
 
-	buffer = dmabuf->priv;
-	if (IS_ERR_OR_NULL(buffer))
-		goto err;
-
-	if (buffer->heap != cma_heap)
-		goto err;
-
-	phys->paddr = page_to_phys(buffer->cma_pages);
-
-err:
+	/* Never interpret another exporter's private data as a CMA buffer. */
+	if (dmabuf->ops == &cma_heap_buf_ops) {
+		buffer = dmabuf->priv;
+		if (buffer->heap == cma_heap) {
+			phys->paddr = page_to_phys(buffer->cma_pages);
+			ret = 0;
+		}
+	}
 	dma_buf_put(dmabuf);
-
-	return (phys->paddr == (__u64)-1) ? -EINVAL : 0;
+	return ret;
 }
 #endif
 
@@ -501,116 +509,55 @@ static struct dma_buf *cma_uncached_heap_allocate(struct dma_heap *heap,
 	return cma_heap_do_allocate(heap, len, fd_flags, heap_flags, true);
 }
 
-static struct dma_buf *cma_uncached_heap_not_initialized(struct dma_heap *heap,
-					 unsigned long len,
-					 unsigned long fd_flags,
-					 unsigned long heap_flags)
-{
-	pr_info("heap %s not initialized\n", dma_heap_get_name(heap));
-	return ERR_PTR(-EBUSY);
-}
-
-static struct dma_heap_ops cma_uncached_heap_ops = {
-	.allocate = cma_uncached_heap_not_initialized,
+static const struct dma_heap_ops cma_uncached_heap_ops = {
+	.allocate = cma_uncached_heap_allocate,
 };
 
-static int set_heap_dev_dma(struct device *heap_dev)
+static int __init add_cma_heap(struct cma *cma, bool uncached)
 {
-	int err = 0;
-
-	if (!heap_dev)
-		return -EINVAL;
-
-	dma_coerce_mask_and_coherent(heap_dev, DMA_BIT_MASK(64));
-
-	if (!heap_dev->dma_parms) {
-		heap_dev->dma_parms = devm_kzalloc(heap_dev,
-						   sizeof(*heap_dev->dma_parms),
-						   GFP_KERNEL);
-		if (!heap_dev->dma_parms)
-			return -ENOMEM;
-
-		err = dma_set_max_seg_size(heap_dev, (unsigned int)DMA_BIT_MASK(64));
-		if (err) {
-			devm_kfree(heap_dev, heap_dev->dma_parms);
-			dev_err(heap_dev, "Failed to set DMA segment size, err:%d\n", err);
-			return err;
-		}
-	}
-
-	return 0;
-}
-
-static int __add_cma_heap(struct cma *cma, void *data)
-{
-	struct cma_heap *cma_heap, *cma_uncached_heap;
-	struct dma_heap_export_info exp_info;
+	struct cma_heap *cma_heap;
+	struct dma_heap_export_info info = {
+		.name = uncached ? "cma-uncached" : "cma",
+		.ops = uncached ? &cma_uncached_heap_ops : &cma_heap_ops,
+	};
 	int ret;
 
 	cma_heap = kzalloc(sizeof(*cma_heap), GFP_KERNEL);
 	if (!cma_heap)
 		return -ENOMEM;
 	cma_heap->cma = cma;
-
-	exp_info.name = "cma";
-	exp_info.ops = &cma_heap_ops;
-	exp_info.priv = cma_heap;
-
-	cma_heap->heap = dma_heap_add(&exp_info);
+	info.priv = cma_heap;
+	cma_heap->heap = dma_heap_add(&info);
 	if (IS_ERR(cma_heap->heap)) {
 		ret = PTR_ERR(cma_heap->heap);
-		goto free_cma_heap;
+		kfree(cma_heap);
+		return ret;
 	}
 
-	cma_uncached_heap = kzalloc(sizeof(*cma_heap), GFP_KERNEL);
-	if (!cma_uncached_heap) {
-		ret = -ENOMEM;
-		goto put_cma_heap;
+	/* The BSP keeps published heaps for the lifetime of the kernel. */
+	if (uncached) {
+		ret = set_heap_dev_dma(dma_heap_get_dev(cma_heap->heap), DMA_BIT_MASK(64));
+		if (ret)
+			return ret;
 	}
-
-	cma_uncached_heap->cma = cma;
-
-	exp_info.name = "cma-uncached";
-	exp_info.ops = &cma_uncached_heap_ops;
-	exp_info.priv = cma_uncached_heap;
-
-	cma_uncached_heap->heap = dma_heap_add(&exp_info);
-	if (IS_ERR(cma_uncached_heap->heap)) {
-		ret = PTR_ERR(cma_uncached_heap->heap);
-		goto free_uncached_cma_heap;
-	}
-
-	ret = set_heap_dev_dma(dma_heap_get_dev(cma_uncached_heap->heap));
-	if (ret)
-		goto put_uncached_cma_heap;
-
-	mb(); /* make sure we only set allocate after dma_mask is set */
-	cma_uncached_heap_ops.allocate = cma_uncached_heap_allocate;
-
+	/* Only now can an allocation use the published heap device. */
+	smp_store_release(&cma_heap->ready, true);
 	return 0;
-
-put_uncached_cma_heap:
-	dma_heap_put(cma_uncached_heap->heap);
-free_uncached_cma_heap:
-	kfree(cma_uncached_heap);
-put_cma_heap:
-	dma_heap_put(cma_heap->heap);
-free_cma_heap:
-	kfree(cma_heap);
-
-	return ret;
 }
 
-static int add_default_cma_heap(void)
+static int __init add_default_cma_heap(void)
 {
-	struct cma *default_cma = dev_get_cma_area(NULL);
-	int ret = 0;
+	struct cma *cma = dev_get_cma_area(NULL);
+	int ret;
 
-	if (default_cma)
-		ret = __add_cma_heap(default_cma, NULL);
-
-	return ret;
+	if (!cma)
+		return 0;
+	ret = add_cma_heap(cma, false);
+	if (ret)
+		return ret;
+	return add_cma_heap(cma, true);
 }
 module_init(add_default_cma_heap);
 MODULE_DESCRIPTION("DMA-BUF CMA Heap");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS(DMA_BUF);

@@ -10,7 +10,6 @@
 
 #include "page_pool.h"
 
-#include <linux/kobject.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/shrinker.h>
@@ -288,36 +287,9 @@ static struct shrinker pool_shrinker = {
 	.batch = 0,
 };
 
-static ssize_t total_pools_kb_show(struct kobject *kobj,
-				   struct kobj_attribute *attr, char *buf)
-{
-	struct dmabuf_page_pool *pool;
-	unsigned long total = 0;
-
-	mutex_lock(&pool_list_lock);
-	list_for_each_entry(pool, &pool_list, list)
-		total += dmabuf_page_pool_get_size(pool) >> 10;
-	mutex_unlock(&pool_list_lock);
-
-	return sysfs_emit(buf, "%lu\n", total);
-}
-static struct kobj_attribute total_pools_kb_attr = __ATTR_RO(total_pools_kb);
-
 static int __init dmabuf_page_pool_init_shrinker(void)
 {
-	struct kobject *kobj;
-	int ret;
-
-	ret = register_shrinker(&pool_shrinker, "dmabuf-page-pool-shrinker");
-	if (ret)
-		return ret;
-
-	kobj = kobject_create_and_add("dma_heap", kernel_kobj);
-	if (kobj && sysfs_create_file(kobj, &total_pools_kb_attr.attr)) {
-		pr_warn("dma_heap: cannot publish pool statistics\n");
-		kobject_put(kobj);
-	}
-	return 0;
+	return register_shrinker(&pool_shrinker, "dmabuf-page-pool-shrinker");
 }
-subsys_initcall(dmabuf_page_pool_init_shrinker);
+module_init(dmabuf_page_pool_init_shrinker);
 MODULE_LICENSE("GPL v2");

@@ -646,8 +646,29 @@ struct dma_buf *system_heap_alloc_contiguous(struct dma_heap *heap, size_t len)
 }
 #endif
 
+#ifdef CONFIG_DMABUF_HEAPS_PAGE_POOL
+static long system_get_pool_size(struct dma_heap *heap)
+{
+	struct system_heap_type *type = dma_heap_get_drvdata(heap);
+	unsigned long bytes = 0;
+	int i;
+
+	/* The cached heap already accounts for the shared WC pool. */
+	if (type->uncached)
+		return 0;
+	for (i = 0; i < NUM_ORDERS; i++) {
+		if (pools[type->dma32][i])
+			bytes += dmabuf_page_pool_get_size(pools[type->dma32][i]);
+	}
+	return bytes;
+}
+#endif
+
 static const struct dma_heap_ops system_heap_ops = {
 	.allocate = system_heap_do_allocate,
+#ifdef CONFIG_DMABUF_HEAPS_PAGE_POOL
+	.get_pool_size = system_get_pool_size,
+#endif
 };
 
 static int system_heap_create(void)

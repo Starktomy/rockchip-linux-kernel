@@ -27,7 +27,10 @@ config DMABUF_HEAPS_C1
 	help
 	  Add system-dma32 and system-uncached-dma32, and export the
 	  default CMA area as cma and cma-uncached on C1. Requires a
-	  default CMA area on the target board.
+	  default CMA area on the target board. With DMABUF_HEAPS_PAGE_POOL
+	  use the Rockchip Android exporters, including DDR bank interleaving
+	  and separate DMA32 pools. The non-pooled lab profile continues
+	  to use the generic exporters.
 
 config DMABUF_HEAPS_PAGE_POOL
 	bool "Reclaimable system DMA heap page pools"
