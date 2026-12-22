@@ -19,3 +19,12 @@ config DMABUF_HEAPS_SRAM
 	help
 	  This driver allows the export of on-chip SRAM marked as exportable
 	  to userspace using the DMA-Heaps interface.
+
+config DMABUF_HEAPS_C1
+	bool "C1 DMA32 and write-combined CMA heaps"
+	depends on ARM64 && ARCH_ROCKCHIP && ZONE_DMA32
+	depends on DMABUF_HEAPS_SYSTEM && DMABUF_HEAPS_CMA
+	help
+	  Add system-dma32 and system-uncached-dma32, and export the
+	  default CMA area as cma and cma-uncached on C1. Requires a
+	  default CMA area on the target board.
