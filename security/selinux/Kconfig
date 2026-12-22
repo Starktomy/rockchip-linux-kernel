@@ -124,6 +124,28 @@ config SECURITY_SELINUX_NS
 	  reading /sys/fs/selinux/unshare ("1" means it has been unshared,
 	  "0" means it has not) but an API for this might not be retained.
 
+config SECURITY_SELINUX_PIDNS
+	bool "Start non-initial PID 1 in a child SELinux policy namespace"
+	depends on SECURITY_SELINUX_NS && PID_NS
+	help
+	  Opt-in container host ABI. Install a fresh SELinux state on the
+	  new PID 1 before it can run, for clone and unshare followed by
+	  fork alike. The parent policy continues to apply. Creation requires
+	  security:unshare and fails if namespace limits have been reached.
+	  The child must mount selinuxfs to see its own policy and mode.
+	  This does not switch the credentials of a setns caller.
+
+	  This affects all new PID namespaces on this host. If unsure, say N.
+
+config SECURITY_SELINUX_POLICYDB_33
+	bool "Limit SELinux policy format to version 33"
+	depends on SECURITY_SELINUX_NS
+	help
+	  Match the 6.1 C1 host policy ABI. Both the policy parser and
+	  selinuxfs use the same ceiling. Leave this off if the host or
+	  guests require conditional xperms or neveraudit types.
+	  This is a format limit, not a change to enforcement mode.
+
 config SECURITY_SELINUX_MAXNS
 	int "SELinux default maximum number of namespaces"
 	depends on SECURITY_SELINUX_NS

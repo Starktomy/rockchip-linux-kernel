@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Only for a fresh, diskless reference VM using the historical unshare ABI. */
+/* Only for fresh, diskless VMs testing policy namespace isolation. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <sched.h>
@@ -169,7 +169,7 @@ static void reuse_slot(void)
 }
 
 /*
- * Run the wrapper like an OCI runtime: private PID/mount namespaces, a
+ * Simulate an OCI runtime: private PID/mount namespaces, a
  * container procfs and no host selinuxfs bind. The next exec is our test
  * double for first-stage init; it must own the first visible mount.
  */
@@ -186,9 +186,18 @@ static int start_container(void *arg)
 	MUST(getpid() == 1);
 	MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
 	MUST(!mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL));
+#ifdef C1_PIDNS
+	/* The inherited mount is still the parent's superblock. */
+	MUST(se_dev() == test->host && read_flag(SE "/unshare") == 1);
+	write_expect(SE "/enforce", "1", EPERM);
+#endif
 	MUST(!umount(SE));
 	snprintf(host, sizeof(host), "%llu", (unsigned long long)test->host);
+#ifdef C1_PIDNS
+	execl("/init", "/init", "--first-stage", host,
+#else
 	execl("/c1-preinit", "/c1-preinit", "/init", "--first-stage", host,
+#endif
 	      "androidboot.c1=test value", test->guest ? "guest" : "synthetic", NULL);
 	MUST(0);
 	return 1;
@@ -196,12 +205,19 @@ static int start_container(void *arg)
 
 static void container_test(dev_t host, int expected, int guest)
 {
-	static char stack[128 * 1024] __attribute__((aligned(16)));
+	static _Alignas(16) char stack[128 * 1024];
 	struct launch test = {host, guest};
 	int status;
 	pid_t pid = clone(start_container, stack + sizeof(stack),
 			  CLONE_NEWPID | CLONE_NEWNS | SIGCHLD, &test);
 
+#ifdef C1_PIDNS
+	if (expected) {
+		MUST(pid == -1 && errno == ENOSPC);
+		MUST(se_dev() == host && read_flag(SE "/unshare") == 0);
+		return;
+	}
+#endif
 	MUST(pid > 0);
 	MUST(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
 	MUST(WEXITSTATUS(status) == expected);
@@ -211,6 +227,92 @@ static void container_test(dev_t host, int expected, int guest)
 	MUST(unlink("/target") == -1 && errno == EACCES);
 }
 
+#ifdef C1_PIDNS
+/* An unloaded host policy must not prevent Android from loading its own. */
+static int early_child(void *arg)
+{
+	dev_t parent = *(dev_t *)arg;
+
+	MUST(getpid() == 1 && se_dev() == parent);
+	MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+	mount_state();
+	MUST(se_dev() != parent && read_flag(SE "/enforce") == 0);
+	MUST(access(SE "/maxns", F_OK) == -1 && errno == ENOENT);
+	MUST(access(SE "/maxnsdepth", F_OK) == -1 && errno == ENOENT);
+	load_policy("/a.bin");
+	MUST(chmod("/target", 0600) < 0 && errno == EACCES);
+	return 0;
+}
+
+static void check_creation(int denied)
+{
+	static _Alignas(16) char stack[128 * 1024];
+	dev_t parent = se_dev();
+	int status, enforcing = read_flag(SE "/enforce");
+	pid_t pid = clone(early_child, stack + sizeof(stack),
+			  CLONE_NEWPID | CLONE_NEWNS | SIGCHLD, &parent);
+
+	if (denied) {
+		MUST(pid < 0 && errno == EACCES);
+		puts("NS-OK parent security:unshare denial stopped clone");
+	} else {
+		MUST(pid > 0 && waitpid(pid, &status, 0) == pid);
+		MUST(WIFEXITED(status) && !WEXITSTATUS(status));
+		puts("NS-OK child policy loaded before host policy");
+	}
+	MUST(se_dev() == parent && read_flag(SE "/enforce") == enforcing);
+	MUST(read_flag(SE "/unshare") == 0);
+}
+
+static void deferred_test(dev_t host)
+{
+	int status;
+	pid_t supervisor = fork();
+
+	MUST(supervisor >= 0);
+	if (!supervisor) {
+		pid_t child;
+
+		MUST(!unshare(CLONE_NEWNS | CLONE_NEWPID));
+		MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+		MUST(read_flag(SE "/unshare") == 0);
+		child = fork();
+		MUST(child >= 0);
+		if (!child) {
+			dev_t fresh;
+			pid_t worker;
+
+			MUST(getpid() == 1 && read_flag(SE "/unshare") == 1);
+			MUST(se_dev() == host);
+			mount_state();
+			fresh = se_dev();
+			MUST(fresh != host && read_flag(SE "/enforce") == 0);
+			load_policy("/b.bin");
+			worker = fork();
+			MUST(worker >= 0);
+			if (!worker) {
+				MUST(se_dev() == fresh && read_flag(SE "/enforce") == 1);
+				MUST(mkdir("/blocked", 0700) < 0 && errno == EACCES);
+				MUST(unlink("/target") < 0 && errno == EACCES);
+				_exit(0);
+			}
+			MUST(waitpid(worker, &status, 0) == worker);
+			MUST(WIFEXITED(status) && !WEXITSTATUS(status));
+			MUST(!unshare(CLONE_NEWPID));
+			MUST(fork() == -1 && errno == ENOSPC);
+			MUST(read_flag(SE "/enforce") == 1);
+			_exit(0);
+		}
+		MUST(waitpid(child, &status, 0) == child && WIFEXITED(status));
+		MUST(!WEXITSTATUS(status) && read_flag(SE "/unshare") == 0);
+		_exit(0);
+	}
+	MUST(waitpid(supervisor, &status, 0) == supervisor && WIFEXITED(status));
+	MUST(!WEXITSTATUS(status) && se_dev() == host);
+	puts("NS-OK unshare + fork: launcher unchanged, PID 1 isolated, nested quota enforced");
+}
+#endif
+
 static void first_stage(int argc, char **argv)
 {
 	MUST(argc == 5 && !strcmp(argv[0], "/init"));
@@ -218,6 +320,11 @@ static void first_stage(int argc, char **argv)
 	MUST(access(SE "/unshare", F_OK) == -1 && errno == ENOENT);
 	mount_state();
 	MUST(se_dev() != (dev_t)strtoull(argv[2], NULL, 10));
+#ifdef C1_PIDNS
+	MUST(read_flag(SE "/enforce") == 0);
+	one(SE "/enforce");
+	puts("NS-OK clone: direct /init received private SELinux state without wrapper");
+#endif
 	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
 	if (!strcmp(argv[4], "guest")) {
 		write_policy("/guest.bin");
@@ -259,6 +366,20 @@ int main(int argc, char **argv)
 	MUST(!mount("sysfs", "/sys", "sysfs", 0, NULL));
 	mount_state();
 	MUST(read_flag(SE "/unshare") == 0);
+#ifdef C1_PIDNS
+	MUST(!access(SE "/maxns", F_OK) && !access(SE "/maxnsdepth", F_OK));
+#ifdef C1_POLICY33
+	char version[8] = {0};
+	int fd = open(SE "/policyvers", O_RDONLY);
+
+	MUST(fd >= 0 && read(fd, version, sizeof(version)) == 2);
+	MUST(!strcmp(version, "33"));
+	close(fd);
+#endif
+	check_creation(0);
+	load_policy("/deny.bin");
+	check_creation(1);
+#endif
 	load_policy("/parent.bin");
 	host = se_dev();
 	rights(0);
@@ -345,8 +466,14 @@ int main(int argc, char **argv)
 	puts("NS-OK reused one child slot six times");
 	write_expect(SE "/maxns", "1", 0);
 	container_test(host, 125, guest);
+#ifdef C1_PIDNS
+	puts("NS-OK clone refused on exhausted namespace quota");
+	write_expect(SE "/maxns", "6", 0);
+	deferred_test(host);
+#else
 	puts("NS-OK PID 1 refused exec on exhausted namespace quota");
 	write_expect(SE "/maxns", "3", 0);
+#endif
 	container_test(host, 0, guest);
 	puts("NS-OK PID 1 exec, first selinuxfs mount, child enforcing and parent denial");
 	if (guest)

@@ -9,10 +9,16 @@ v=$(mktemp -d)
 trap 'rm -rf -- "$v"' EXIT
 grep -qx CONFIG_SECURITY_SELINUX_NS=y "$out/.config"
 flags=()
+if grep -qx CONFIG_SECURITY_SELINUX_POLICYDB_33=y "$out/.config"; then
+    flags+=(-DC1_POLICY33)
+fi
 pass=C1-NS-REFERENCE-PASS
 cpus=1
 if grep -q '^6\.1\.141' "$out/include/config/kernel.release"; then
     flags+=(-DC1_NS61 "$here/binder.c")
+    if grep -qx CONFIG_SECURITY_SELINUX_PIDNS=y "$out/.config"; then
+        flags+=(-DC1_PIDNS)
+    fi
     pass=C1-NS61-PASS
     cpus=2
 fi
@@ -22,7 +28,11 @@ fi
 # Start from the kernel's single-type test policy. Remove one permission per
 # policy so the parent limitation and the two independent denials are observable.
 sed -i '/^policycap /d' "$v/default.conf"
-for spec in parent:file:unlink a:file:setattr b:dir:add_name; do
+policies=(parent:file:unlink a:file:setattr b:dir:add_name)
+if grep -qx CONFIG_SECURITY_SELINUX_PIDNS=y "$out/.config"; then
+    policies+=(deny:security:unshare)
+fi
+for spec in "${policies[@]}"; do
     IFS=: read -r id cls perm <<< "$spec"
     sed "s/^allow base_t base_t:$cls \\*;/allow base_t base_t:$cls ~{ $perm };/" \
         "$v/default.conf" > "$v/$id.conf"
@@ -41,7 +51,9 @@ file /parent.bin $v/parent.bin 0400 0 0
 file /a.bin $v/a.bin 0400 0 0
 file /b.bin $v/b.bin 0400 0 0
 SPEC
-if [[ $pass == C1-NS61-PASS ]]; then
+if [[ -f $v/deny.bin ]]; then
+    echo "file /deny.bin $v/deny.bin 0400 0 0" >> "$v/spec"
+elif [[ $pass == C1-NS61-PASS ]]; then
     "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
         "$here/c1-preinit.c" -o "$v/c1-preinit"
     echo "file /c1-preinit $v/c1-preinit 0755 0 0" >> "$v/spec"

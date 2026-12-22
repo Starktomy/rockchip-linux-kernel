@@ -93,6 +93,7 @@
 #include <linux/fanotify.h>
 #include <linux/io_uring.h>
 #include <linux/memfd.h>
+#include <linux/selinux_pidns.h>
 
 #include "avc.h"
 #include "objsec.h"
@@ -7799,8 +7800,11 @@ int selinux_state_create(const struct cred *cred)
 	tsec->state = newstate;
 
 	/* Reset the SIDs for the new namespace. */
-	if (parent)
+	if (parent) {
+		/* The parent's AVC sequence numbers are local to that state. */
+		memset(&tsec->avdcache, 0, sizeof(tsec->avdcache));
 		tsec->osid = tsec->sid = tsec->avdcache.sid = SECINITSID_INIT;
+	}
 	tsec->exec_sid = tsec->create_sid = tsec->keycreate_sid =
 		tsec->sockcreate_sid = SECSID_NULL;
 
@@ -7818,6 +7822,33 @@ err:
 	kfree(newstate);
 	return rc;
 }
+
+#ifdef CONFIG_SECURITY_SELINUX_PIDNS
+/*
+ * copy_creds() has installed private credentials on the unpublished
+ * child. Never use commit_creds() here: current is still the launcher.
+ * The normal fork unwind releases the state even on a later failure.
+ */
+int selinux_pidns_init(struct task_struct *child)
+{
+	const struct cred *cred = unrcu_pointer(child->real_cred);
+	int rc;
+
+	if (!init_selinux_state)
+		return 0;
+	if (WARN_ON_ONCE(cred == current_cred() ||
+			 cred != unrcu_pointer(child->cred)))
+		return -EINVAL;
+
+	rc = avc_has_perm(current_selinux_state, current_sid(),
+			  SECINITSID_SECURITY, SECCLASS_SECURITY,
+			  SECURITY__UNSHARE, NULL);
+	if (rc)
+		return rc;
+
+	return selinux_state_create(cred);
+}
+#endif
 
 static void selinux_state_free(struct work_struct *work)
 {

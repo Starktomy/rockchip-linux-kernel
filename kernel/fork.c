@@ -49,6 +49,7 @@
 #include <linux/cpu.h>
 #include <linux/cgroup.h>
 #include <linux/security.h>
+#include <linux/selinux_pidns.h>
 #include <linux/hugetlb.h>
 #include <linux/seccomp.h>
 #include <linux/swap.h>
@@ -2369,6 +2370,13 @@ static __latent_entropy struct task_struct *copy_process(
 		if (IS_ERR(pid)) {
 			retval = PTR_ERR(pid);
 			goto bad_fork_cleanup_thread;
+		}
+
+		/* Also covers the first fork after unshare(CLONE_NEWPID). */
+		if (pid->level && is_child_reaper(pid)) {
+			retval = selinux_pidns_init(p);
+			if (retval)
+				goto bad_fork_free_pid;
 		}
 	}
 

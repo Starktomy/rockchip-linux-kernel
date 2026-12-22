@@ -31,10 +31,16 @@ binder、hwbinder、vndbinder；第 2 槽用 4、5、6，以此类推。36 个�
 | cgroup、namespace、seccomp | 宿主做进程、挂载、网络和资源管理。Android 的任务分组与 /acct 等还依赖运行时挂载布局。只编译内核选项不够 |
 | PSI、BPF、netfilter | 分别供内存压力监测（如 lmkd）、网络统计与过滤等使用。具体路径由镜像配置和用户空间服务决定 |
 
-原厂 C1 把 SELinux 空间建立关联到 PID namespace 创建。本分支采用显式接口：
-参考程序 [c1-preinit](c1-preinit.c) 在容器 PID 1 中切换状态，核对父子
-selinuxfs 设备不同，再 exec 原 /init。它不加载宿主策略，不修改全局 PID 创建行为。
-真实 Android init 仍负责加载自己的策略。见[构建和测试](README.md)。
+原厂 C1 把 SELinux 空间建立关联到 PID namespace 创建。主配置从 c1ns3 起
+开启 SECURITY_SELINUX_PIDNS：在新 PID 1 可运行前给它单独的状态，父进程
+凭据不变。clone 与 unshare 后首次 fork 两条路径均适用。原厂调用路径未见
+检查返回值，这里遇父策略禁止或配额耗尽则拒绝创建；首次 fork 失败需重新创建
+PID 空间。仅宿主有 maxns/maxnsdepth，主配置限制 policyvers 和解析上限为 33。
+普通后代继承，外部 setns 或 docker exec 不自动切换策略。
+
+c1ns3 用原 /init、独立挂载空间和 procfs，不传宿主 selinuxfs。子状态初始未加载
+策略，由 Android 自行加载并切到 Enforcing，仍需验收。旧 c1ns2 的
+[c1-preinit](c1-preinit.c) 只用于未启用自动创建的配置。见[构建和测试](README.md)。
 
 ## 哪些取决于板子和 vendor 镜像
 

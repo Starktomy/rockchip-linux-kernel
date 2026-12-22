@@ -2362,7 +2362,21 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	fsi->sb = sb;
 	fsi->last_ino = SEL_INO_NEXT - 1;
 
-	ret = simple_fill_super(sb, SELINUX_MAGIC, selinux_files);
+#ifdef CONFIG_SECURITY_SELINUX_PIDNS
+	/* Only the initial state administers the global namespace quotas. */
+	if (fsi->state != init_selinux_state) {
+		struct tree_descr *files;
+
+		files = kmemdup(selinux_files, sizeof(selinux_files), GFP_KERNEL);
+		if (!files)
+			return -ENOMEM;
+		files[SEL_MAXNS].name = NULL;
+		files[SEL_MAXNSDEPTH].name = NULL;
+		ret = simple_fill_super(sb, SELINUX_MAGIC, files);
+		kfree(files);
+	} else
+#endif
+		ret = simple_fill_super(sb, SELINUX_MAGIC, selinux_files);
 	if (ret)
 		goto err;
 
