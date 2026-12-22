@@ -171,6 +171,9 @@ int main(void)
 	close(fd);
 	printf("C1-OK global SELinux policyvers=%s (no namespace test)\n", vers);
 	run_test("/c1-uapi", NULL, 0);
+#ifdef C1_RADIO
+	run_test("/c1-radio", NULL, 0);
+#endif
 #ifdef C1_INPUT
 	run_test("/c1-input-map", "0", 0);
 	run_test("/c1-input-map", "15", 0);

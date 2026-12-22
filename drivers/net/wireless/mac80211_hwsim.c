@@ -38,6 +38,14 @@
 #include <linux/virtio_config.h>
 #include "mac80211_hwsim.h"
 
+#ifdef CONFIG_WLAN_VENDOR_QCWCN
+#define HWSIM_NAME_FMT		"qcwcn%d"
+#define HWSIM_FAMILY_NAME	"CNSS_PCI"
+#else
+#define HWSIM_NAME_FMT		"hwsim%d"
+#define HWSIM_FAMILY_NAME	"MAC80211_HWSIM"
+#endif
+
 #define WARN_QUEUE 100
 #define MAX_QUEUE 200
 
@@ -625,7 +633,7 @@ static int hwsim_radios_generation = 1;
 
 static struct platform_driver mac80211_hwsim_driver = {
 	.driver = {
-		.name = "mac80211_hwsim",
+		.name = KBUILD_MODNAME,
 	},
 };
 
@@ -4272,7 +4280,7 @@ static int mac80211_hwsim_new_radio(struct genl_info *info,
 	data = hw->priv;
 	data->hw = hw;
 
-	data->dev = device_create(hwsim_class, NULL, 0, hw, "hwsim%d", idx);
+	data->dev = device_create(hwsim_class, NULL, 0, hw, HWSIM_NAME_FMT, idx);
 	if (IS_ERR(data->dev)) {
 		printk(KERN_DEBUG
 		       "mac80211_hwsim: device_create failed (%ld)\n",
@@ -5356,7 +5364,7 @@ static const struct genl_small_ops hwsim_ops[] = {
 };
 
 static struct genl_family hwsim_genl_family __ro_after_init = {
-	.name = "MAC80211_HWSIM",
+	.name = HWSIM_FAMILY_NAME,
 	.version = 1,
 	.maxattr = HWSIM_ATTR_MAX,
 	.policy = hwsim_genl_policy,
@@ -5748,7 +5756,7 @@ static int __init init_mac80211_hwsim(void)
 	if (err)
 		goto out_exit_netlink;
 
-	hwsim_class = class_create(THIS_MODULE, "mac80211_hwsim");
+	hwsim_class = class_create(THIS_MODULE, KBUILD_MODNAME);
 	if (IS_ERR(hwsim_class)) {
 		err = PTR_ERR(hwsim_class);
 		goto out_exit_virtio;
@@ -5839,7 +5847,7 @@ static int __init init_mac80211_hwsim(void)
 			goto out_free_radios;
 	}
 
-	hwsim_mon = alloc_netdev(0, "hwsim%d", NET_NAME_UNKNOWN,
+	hwsim_mon = alloc_netdev(0, HWSIM_NAME_FMT, NET_NAME_UNKNOWN,
 				 hwsim_mon_setup);
 	if (hwsim_mon == NULL) {
 		err = -ENOMEM;
