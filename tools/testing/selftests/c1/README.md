@@ -39,7 +39,10 @@ initramfs files without a network interface or host device passthrough.
   and its internal xattr namespace. It excludes standard block EROFS;
   ordinary OverlayFS keeps its own configuration. Standard permissions,
   filesystem statistics and timestamps apply. Vendor-specific metadata
-  overrides are not supported.
+  overrides are not supported. The full profile also checks independent
+  mytfs settings, hard links and whiteouts, both software radios via
+  Generic Netlink, the XH2A no-card ABI, private read-only mounts and
+  time namespace creation without altering the realtime clock.
 - `C1-NS61-PASS`: concurrent SELinux namespaces, duplicate mounts,
   parent constraints, descriptor passing, policy reload, limits and reuse.
   The full profile tests clone and unshare followed by fork. It runs
@@ -117,6 +120,21 @@ This is an optional path for a runtime explicitly using LG input. A stock
 C1 Q14 V3 container exposed only event0 (pmic_pwrkey) in our test; keep the
 stock profile separate. The input controller protocol is not the player's
 network control protocol. See [ABI notes](COMPATIBILITY.zh-CN.md).
+
+## Read-only software radio test
+
+For a board with both default virtual radios in the initial network
+namespace, build and run the same radio probe used by virt.sh:
+
+~~~sh
+"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
+    tools/testing/selftests/c1/radio.c -o "$out/c1-radio"
+~~~
+
+Run only c1-radio on the board. It looks up the CNSS_PCI family, dumps
+the two radios and checks sysfs. It does not bring up an interface or
+transmit frames. The XH2A test is VM-only and covers **no-card** behavior.
+The inventory implementation never binds or grants hardware access.
 
 ## Board-only DMA import test
 

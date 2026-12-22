@@ -5,7 +5,9 @@
 #include <fcntl.h>
 #include <linux/dm-ioctl.h>
 #include <linux/loop.h>
+#include <sched.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -212,6 +214,82 @@ static void test_layers(void)
 }
 #endif
 
+#ifdef C1_NS_ISOLATION
+static ino_t ns_id(const char *path)
+{
+	struct stat st;
+
+	REQUIRE(!stat(path, &st));
+	return st.st_ino;
+}
+
+static long long realtime_ns(void)
+{
+	struct timespec ts;
+
+	REQUIRE(!clock_gettime(CLOCK_REALTIME, &ts));
+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+/* Run only on the diskless virt machine. No host mounts or clock changes. */
+static void namespace_isolation(void)
+{
+	ino_t mnt = ns_id("/proc/self/ns/mnt");
+	ino_t time = ns_id("/proc/self/ns/time");
+	long long start = realtime_ns(), sample;
+	int fds[2], release[2], status;
+	pid_t pid;
+
+	REQUIRE(!pipe(fds) && !pipe(release));
+	pid = fork();
+	REQUIRE(pid >= 0);
+	if (!pid) {
+		ino_t next;
+		pid_t worker;
+
+		close(fds[0]);
+		close(release[1]);
+		REQUIRE(!unshare(CLONE_NEWNS | CLONE_NEWTIME));
+		REQUIRE(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+		REQUIRE(ns_id("/proc/self/ns/mnt") != mnt);
+		REQUIRE(ns_id("/proc/self/ns/time") == time);
+		next = ns_id("/proc/self/ns/time_for_children");
+		REQUIRE(next != time);
+		REQUIRE(!mount("tmpfs", "/mnt", "tmpfs", MS_NODEV | MS_NOSUID, "size=1m"));
+		close(opened("/mnt/private", O_CREAT | O_EXCL | O_WRONLY));
+		REQUIRE(!mount(NULL, "/mnt", NULL, MS_REMOUNT | MS_RDONLY | MS_NODEV |
+			       MS_NOSUID, NULL));
+		worker = fork();
+		REQUIRE(worker >= 0);
+		if (!worker) {
+			REQUIRE(ns_id("/proc/self/ns/time") == next);
+			REQUIRE(!access("/mnt/private", R_OK));
+			REQUIRE(open("/mnt/private", O_WRONLY) == -1 && errno == EROFS);
+			sample = realtime_ns();
+			REQUIRE(write(fds[1], &sample, sizeof(sample)) == sizeof(sample));
+			_exit(0);
+		}
+		REQUIRE(waitpid(worker, &status, 0) == worker);
+		REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		REQUIRE(read(release[0], &sample, 1) == 0);
+		REQUIRE(!umount("/mnt"));
+		_exit(0);
+	}
+	close(fds[1]);
+	REQUIRE(read(fds[0], &sample, sizeof(sample)) == sizeof(sample));
+	close(fds[0]);
+	REQUIRE(sample >= start && sample <= realtime_ns());
+	/* The other namespace still has the mount at this point. */
+	REQUIRE(access("/mnt/private", F_OK) == -1 && errno == ENOENT);
+	close(release[0]);
+	close(release[1]);
+	REQUIRE(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+	REQUIRE(ns_id("/proc/self/ns/mnt") == mnt && ns_id("/proc/self/ns/time") == time);
+	REQUIRE(access("/mnt/private", F_OK) == -1 && errno == ENOENT);
+	puts("C1-OK namespaces: private read-only mount, distinct time namespace, shared realtime");
+}
+#endif
+
 static void storage(void)
 {
 	int img = opened("/disk", O_RDWR), loop = opened("/dev/loop0", O_RDWR);
@@ -275,6 +353,9 @@ int main(void)
 #endif
 #ifdef C1_XH2A
 	xh2a_no_card();
+#endif
+#ifdef C1_NS_ISOLATION
+	namespace_isolation();
 #endif
 	storage();
 	puts("C1-VIRT-PASS");

@@ -42,6 +42,33 @@ c1ns3 用原 /init、独立挂载空间和 procfs，不传宿主 selinuxfs。子
 策略，由 Android 自行加载并切到 Enforcing，仍需验收。旧 c1ns2 的
 [c1-preinit](c1-preinit.c) 只用于未启用自动创建的配置。见[构建和测试](README.md)。
 
+## Android 14、Rockchip Linux 和原厂 C1 对照
+
+对照 [TinkerBoard Android 14 的 Rockchip 6.1.141](https://github.com/TinkerBoard-Android/rockchip-android-kernel/tree/8ff520d9f64b84f9789f591fa180454a2c861dd4)
+与文首 Linux 基线的 Git 对象，并在原厂 C1 采样。该 Android 快照的 drivers、fs、
+security、kernel 目录未见下表这些 MYT 私有名称。相同文件或接口只能说明可以复用，
+无法判定厂商从哪个仓库派生。
+
+| 项目 | 参考和本分支实现 | 验证边界 |
+| --- | --- | --- |
+| SELinux | TinkerBoard 的 security/selinux/Kconfig、hooks.c 和 kernel/nsproxy.c 与 Linux 基线一致。selinuxfs.c 只换了 VMA 标志写法。Android Common android14-6.1 也没有 SECURITY_SELINUX_NS。策略空间来自前述独立移植 | 原厂新 PID 空间中重挂的 selinuxfs 有独立设备号；单独换 mount 空间不够。AOSP 负责用户态加载 |
+| Binder | 原厂有 binder_set_nice，和 Linux 基线一致。Android 分支另有 binder_do_set_priority、binder_transaction_priority 和 vendor hooks，本分支保留 Linux 版本 | 两个 Binder 服务管理器和跨进程调用通过，不代表所有调度行为一致 |
+| [common_qcwcn](../../../../drivers/net/wireless/mac80211_hwsim.c) | 两个 BSP 的 mac80211_hwsim.c 和 .h 完全一致。WLAN_VENDOR_QCWCN 复用同一模拟器，选择 C1 的类名、设备名和 Generic Netlink family。与标准 HWSIM 配置互斥 | 真机与 VM 的 CNSS_PCI v1、最大属性 25、GET_RADIO 返回 phy0/phy1、各一信道、支持 P2P。不是高通物理网卡；未测 Android Wi-Fi HAL 或射频 |
+| [mytfs](../../../../fs/mytfs/mytfs.c) | 共享 OverlayFS 的 VFS 实现，独立的目录挂载类型 erofs、类型值 0xe0f5e1e2、扩展属性和八个模块参数。原厂未列出 Android 分支的 override_creds 参数 | 真机临时目录与 VM 验证硬链接复制、重命名、白化删除和底层文件不变。仅 VM 改过参数，验证不影响 Docker 的 overlay。未复刻原厂挂载显示定制；不支持标准块 EROFS |
+| [xh2a_drv](../../../../drivers/pci/houmo/xh2a_drv.c) | Houmo 加速卡，不是 RK3588 的板载 NPU。扫描 1f6b:0c00、1ec8:0c00，计数见 xh2a_ctl0/detected_functions。控制节点接受 24 字节加锁和解锁请求 | 真机未装卡，掩码 0 返回成功，1 返回 ENODEV。存在匹配硬件时非空请求返回 EOPNOTSUPP。无 PCI 绑定、卡锁、固件、IPU、HDMA、RPMsg 或运行时电源管理 |
+| hide_lsm、time_spoof_lsm | 不实现这两个私有 LSM。标准 Linux mount 和 time namespace 用于挂载和时间域隔离，后者可隔离 monotonic/boottime 偏移，不虚拟化 CLOCK_REALTIME | VM 实测私有只读挂载不传播、时间空间不同、实时时钟共享。没有改变系统时钟，也不能据此推断与私有钩子等价 |
+
+Android 用户态可参考 AOSP 的
+[first_stage_init.cpp](https://android.googlesource.com/platform/system/core/+/refs/heads/android14-release/init/first_stage_init.cpp)
+和 [selinux.cpp](https://android.googlesource.com/platform/system/core/+/refs/heads/android14-release/init/selinux.cpp)：
+挂载 selinuxfs、进入 selinux_setup、读取和加载策略、设置执行模式。VM 的测试版
+/init 只核验内核接口。四份样本策略均能装入，但日志中的未知权限仍按策略拒绝；
+没有运行 Android 整套服务或验证每条授权。
+
+TinkerBoard 还提供 net/netfilter/xt_quota2.c、drivers/misc/uid_sys_stats.c 和
+drivers/usb/gadget/function/ 下的 f_accessory.c、f_audio_source.c。
+原厂配置中存在这些选项，仅凭配置不能确认原厂链接或容器实际使用，暂列为候选。
+
 ## 哪些取决于板子和 vendor 镜像
 
 | 能力 | 兼容对象 |

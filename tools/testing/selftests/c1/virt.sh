@@ -10,6 +10,9 @@ v=$(mktemp -d)
 trap 'rm -rf -- "$v"' EXIT
 bash "$here/build-uapi.sh" "$src" "$out" "$v/c1-uapi"
 flags=()
+if grep -qx 'CONFIG_TIME_NS=y' "$out/.config"; then
+    flags+=(-DC1_NS_ISOLATION)
+fi
 map_spec=
 radio_spec=
 if grep -qx 'CONFIG_WLAN_VENDOR_QCWCN=y' "$out/.config"; then
