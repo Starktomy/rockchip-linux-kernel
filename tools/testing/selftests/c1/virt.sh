@@ -13,6 +13,22 @@ flags=()
 if grep -qx 'CONFIG_TIME_NS=y' "$out/.config"; then
     flags+=(-DC1_NS_ISOLATION)
 fi
+extras_spec=
+udc_spec=
+if grep -qx 'CONFIG_UID_SYS_STATS=y' "$out/.config"; then
+    flags+=(-DC1_EXTRAS)
+    # Keep the loopback controller out of both the board config and module bundle.
+    mkdir "$v/udc"
+    cp "$src/drivers/usb/gadget/udc/dummy_hcd.c" "$v/udc/"
+    echo 'obj-m := dummy_hcd.o' > "$v/udc/Makefile"
+    make -s -C "$src" O="$out" ARCH=arm64 LOCALVERSION= \
+        CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}" M="$v/udc" modules
+    udc_spec="file /dummy_hcd.ko $v/udc/dummy_hcd.ko 0400 0 0"
+    "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
+        -iquote "$src/include/linux/netfilter" -iquote "$src/include/uapi/linux/usb" \
+        "$here/android-extras.c" -o "$v/c1-extras"
+    extras_spec="file /c1-extras $v/c1-extras 0755 0 0"
+fi
 map_spec=
 radio_spec=
 if grep -qx 'CONFIG_WLAN_VENDOR_QCWCN=y' "$out/.config"; then
@@ -52,6 +68,8 @@ file /c1-uapi $v/c1-uapi 0755 0 0
 file /disk $v/disk 0600 0 0
 $map_spec
 $radio_spec
+$extras_spec
+$udc_spec
 SPEC
 "$out/usr/gen_init_cpio" "$v/spec" | gzip -1 > "$v/ramfs.gz"
 sha256sum "$out/arch/arm64/boot/Image" "$v/c1-uapi"

@@ -129,6 +129,68 @@ static void check_data(const char *path, const char *expected)
 	close(fd);
 }
 
+#ifdef C1_LAYER_PARAMS
+/* Exercise the stock C1 option matrix on fresh ext4 directories. */
+static void test_multilayer(const char *type, const char *opaque)
+{
+	const char *dirs[] = { "top", "bottom", "merged", "write", "scratch" };
+	const char *bad[] = {
+		"lowerdir=top", "lowerdir=top:bottom,upperdir=write",
+		"lowerdir=top:bottom,upperdir=write,workdir=scratch,redirect_dir=off,metacopy=on",
+		"lowerdir=top:bottom,upperdir=write,workdir=scratch,override_creds=off",
+	};
+	const char *rw = "lowerdir=top:bottom,upperdir=write,workdir=scratch";
+	const char *user = "lowerdir=top:bottom,upperdir=write,workdir=scratch,userxattr";
+	const char *files[] = { "top/both", "bottom/both", "bottom/only", "bottom/sub/old" };
+	const char *contents[] = { "top1", "low2", "only", "old!" };
+	struct stat before, after;
+	char value[5];
+	int fd;
+
+	REQUIRE(!chdir("/mnt") && !mkdir(type, 0700) && !chdir(type));
+	for (unsigned int i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		REQUIRE(!mkdir(dirs[i], 0700));
+	REQUIRE(!mkdir("bottom/sub", 0700));
+	for (unsigned int i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		fd = opened(files[i], O_WRONLY | O_CREAT | O_EXCL);
+		REQUIRE(write(fd, contents[i], 4) == 4);
+		close(fd);
+	}
+	REQUIRE(!setxattr("top/both", "user.keep", "value", 5, 0));
+	for (unsigned int i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		REQUIRE(mount("c1", "merged", type, i ? 0 : MS_RDONLY, bad[i]) < 0);
+		REQUIRE(errno == EINVAL);
+	}
+	REQUIRE(!mount("c1", "merged", type, MS_RDONLY, "lowerdir=top:bottom"));
+	check_data("merged/both", "top1");
+	check_data("merged/only", "only");
+	REQUIRE(open("merged/only", O_WRONLY) == -1 && errno == EROFS);
+	REQUIRE(!umount("merged"));
+	REQUIRE(!mount("c1", "merged", type, 0, user));
+	REQUIRE(!umount("merged"));
+	REQUIRE(!mount("c1", "merged", type, 0, rw));
+	REQUIRE(!stat("merged/both", &before));
+	fd = opened("merged/both", O_WRONLY | O_TRUNC);
+	REQUIRE(write(fd, "copy", 4) == 4);
+	close(fd);
+	REQUIRE(!stat("merged/both", &after) && before.st_ino == after.st_ino);
+	REQUIRE(getxattr("merged/both", "user.keep", value, sizeof(value)) == 5);
+	REQUIRE(!memcmp(value, "value", 5));
+	REQUIRE(!unlink("merged/sub/old") && !rmdir("merged/sub") && !mkdir("merged/sub", 0700));
+	REQUIRE(getxattr("write/sub", opaque, value, sizeof(value)) == 1 && value[0] == 'y');
+	REQUIRE(access("merged/sub/old", F_OK) < 0 && errno == ENOENT);
+	REQUIRE(!umount("merged"));
+	REQUIRE(!mount("c1", "merged", type, 0, rw));
+	REQUIRE(access("merged/sub/old", F_OK) < 0 && errno == ENOENT);
+	check_data("merged/both", "copy");
+	check_data("top/both", "top1");
+	check_data("bottom/sub/old", "old!");
+	REQUIRE(!umount("merged") && !chdir("/"));
+	printf("C1-OK %s: lower priority, read-only, option errors, inode, xattr and opaque remount\n",
+	       type);
+}
+#endif
+
 static void test_layers(void)
 {
 	const char *dirs[] = {"lower", "upper", "work", "view", "normal", "temp"};
@@ -148,6 +210,8 @@ static void test_layers(void)
 #ifdef C1_LAYER_PARAMS
 	struct statfs fs;
 
+	test_multilayer("erofs", "trusted.erofs.opaque");
+	test_multilayer("overlay", "trusted.overlay.opaque");
 	parameter(MYT "metacopy", "Y\n");
 	parameter(MYT "redirect_dir", "Y\n");
 	parameter(MYT "redirect_always_follow", "N\n");
@@ -356,6 +420,9 @@ int main(void)
 #endif
 #ifdef C1_NS_ISOLATION
 	namespace_isolation();
+#endif
+#ifdef C1_EXTRAS
+	run_test("/c1-extras", NULL, 0);
 #endif
 	storage();
 	puts("C1-VIRT-PASS");

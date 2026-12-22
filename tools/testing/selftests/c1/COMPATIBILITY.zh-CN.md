@@ -31,16 +31,21 @@ binder、hwbinder、vndbinder；第 2 槽用 4、5、6，以此类推。36 个�
 | cgroup、namespace、seccomp | 宿主做进程、挂载、网络和资源管理。Android 的任务分组与 /acct 等还依赖运行时挂载布局。只编译内核选项不够 |
 | PSI、BPF、netfilter | 分别供内存压力监测（如 lmkd）、网络统计与过滤等使用。具体路径由镜像配置和用户空间服务决定 |
 
-原厂 C1 把 SELinux 空间建立关联到 PID namespace 创建。主配置从 c1ns3 起
-开启 SECURITY_SELINUX_PIDNS：在新 PID 1 可运行前给它单独的状态，父进程
-凭据不变。clone 与 unshare 后首次 fork 两条路径均适用。原厂调用路径未见
-检查返回值，这里遇父策略禁止或配额耗尽则拒绝创建；首次 fork 失败需重新创建
-PID 空间。仅宿主有 maxns/maxnsdepth，主配置限制 policyvers 和解析上限为 33。
-普通后代继承，外部 setns 或 docker exec 不自动切换策略。
+C1 上要分开测两种 PID namespace 创建方式。比较时先隔离挂载传播，在不同空目录
+重挂 selinuxfs；旧挂载仍指向原来的 superblock，不能用它判断当前进程的策略。
 
-c1ns3 用原 /init、独立挂载空间和 procfs，不传宿主 selinuxfs。子状态初始未加载
-策略，由 Android 自行加载并切到 Enforcing，仍需验收。旧 c1ns2 的
-[c1-preinit](c1-preinit.c) 只用于未启用自动创建的配置。见[构建和测试](README.md)。
+- 原厂 `unshare(CLONE_NEWPID)` 返回时，调用者已在新 SELinux 状态，首次 fork
+  产生的 PID 1 及其后代继承它。PID 1 退出后调用者仍保留该状态。c1ns4 对齐
+  这个时序：启动器应在专用进程中调用 unshare。仅宿主有 maxns、maxnsdepth
+  和模式 0600 的 unshare；读 unshare 返回 EINVAL，写入仍需权限。
+- 原厂直接 clone 新 PID 和挂载空间时，实测子进程重新挂载仍可见初始管理
+  节点，调用者新挂载的设备号则有变化。该观测不足以推断内部凭据关系。
+  自编内核在 clone 返回前为子进程分配私有状态，调用者凭据不变。这处有意
+  不同。外部 setns 或 docker exec 不自动获得容器后代的策略。
+- 两条创建路径都检查 security:unshare、深度和数量限制；父策略继续生效。
+  失败会中止对应的 clone/unshare。策略版本上限 33。c1ns4 使用原 /init、
+  独立挂载空间和 procfs，不传宿主 selinuxfs；Android 自行加载策略并切到
+  Enforcing。旧版 [c1-preinit](c1-preinit.c) 只用于未开启自动创建的配置。
 
 ## Android 14、Rockchip Linux 和原厂 C1 对照
 
@@ -54,7 +59,7 @@ security、kernel 目录未见下表这些 MYT 私有名称。相同文件或接
 | SELinux | TinkerBoard 的 security/selinux/Kconfig、hooks.c 和 kernel/nsproxy.c 与 Linux 基线一致。selinuxfs.c 只换了 VMA 标志写法。Android Common android14-6.1 也没有 SECURITY_SELINUX_NS。策略空间来自前述独立移植 | 原厂新 PID 空间中重挂的 selinuxfs 有独立设备号；单独换 mount 空间不够。AOSP 负责用户态加载 |
 | Binder | 原厂有 binder_set_nice，和 Linux 基线一致。Android 分支另有 binder_do_set_priority、binder_transaction_priority 和 vendor hooks，本分支保留 Linux 版本 | 两个 Binder 服务管理器和跨进程调用通过，不代表所有调度行为一致 |
 | [common_qcwcn](../../../../drivers/net/wireless/mac80211_hwsim.c) | 两个 BSP 的 mac80211_hwsim.c 和 .h 完全一致。WLAN_VENDOR_QCWCN 复用同一模拟器，选择 C1 的类名、设备名和 Generic Netlink family。与标准 HWSIM 配置互斥 | 真机与 VM 的 CNSS_PCI v1、最大属性 25、GET_RADIO 返回 phy0/phy1、各一信道、支持 P2P。不是高通物理网卡；未测 Android Wi-Fi HAL 或射频 |
-| [mytfs](../../../../fs/mytfs/mytfs.c) | 共享 OverlayFS 的 VFS 实现，独立的目录挂载类型 erofs、类型值 0xe0f5e1e2、扩展属性和八个模块参数。原厂未列出 Android 分支的 override_creds 参数 | 真机临时目录与 VM 验证硬链接复制、重命名、白化删除和底层文件不变。仅 VM 改过参数，验证不影响 Docker 的 overlay。未复刻原厂挂载显示定制；不支持标准块 EROFS |
+| [mytfs](../../../../fs/mytfs/mytfs.c) | 共享 OverlayFS 的 VFS 实现，独立的目录挂载类型 erofs、类型值 0xe0f5e1e2、扩展属性和八个模块参数。原厂未列出 Android 分支的 override_creds 参数 | 真机临时目录与 VM 验证多层顺序、只读挂载、选项冲突、硬链接复制、inode 与用户 xattr 保留、重命名、白化和 opaque 目录重挂。仅 VM 改过参数，验证不影响 Docker 的 overlay。未复刻原厂挂载显示定制；不支持标准块 EROFS |
 | [xh2a_drv](../../../../drivers/pci/houmo/xh2a_drv.c) | Houmo 加速卡，不是 RK3588 的板载 NPU。扫描 1f6b:0c00、1ec8:0c00，计数见 xh2a_ctl0/detected_functions。控制节点接受 24 字节加锁和解锁请求 | 真机未装卡，掩码 0 返回成功，1 返回 ENODEV。存在匹配硬件时非空请求返回 EOPNOTSUPP。无 PCI 绑定、卡锁、固件、IPU、HDMA、RPMsg 或运行时电源管理 |
 | hide_lsm、time_spoof_lsm | 不实现这两个私有 LSM。标准 Linux mount 和 time namespace 用于挂载和时间域隔离，后者可隔离 monotonic/boottime 偏移，不虚拟化 CLOCK_REALTIME | VM 实测私有只读挂载不传播、时间空间不同、实时时钟共享。没有改变系统时钟，也不能据此推断与私有钩子等价 |
 
@@ -65,9 +70,26 @@ Android 用户态可参考 AOSP 的
 /init 只核验内核接口。四份样本策略均能装入，但日志中的未知权限仍按策略拒绝；
 没有运行 Android 整套服务或验证每条授权。
 
-TinkerBoard 还提供 net/netfilter/xt_quota2.c、drivers/misc/uid_sys_stats.c 和
-drivers/usb/gadget/function/ 下的 f_accessory.c、f_audio_source.c。
-原厂配置中存在这些选项，仅凭配置不能确认原厂链接或容器实际使用，暂列为候选。
+## c1ns4 新增的 Android 接口
+
+以下四项参考上面的 TinkerBoard 版本 8ff520d9，已在主配置中内建。原厂配置
+有 QUOTA2、QUOTA2_LOG、UID_SYS_STATS、USB_CONFIGFS_F_ACC 和
+USB_CONFIGFS_F_AUDIO_SRC，但采样时未找到对应的内建路径、quota2 匹配器
+和 UID 统计文件。USB 功能节点还取决于是否创建了 configfs 实例。不能据此
+认定这些功能是 MYT 开机条件。
+
+| 入口 | 适配和验证 |
+| --- | --- |
+| [xt_quota2](../../../../net/netfilter/xt_quota2.c) | 保留标准 quota，新增 IPv4/IPv6 quota2 rev 3；不同 netns 的同名计数器与 NETLINK_NFLOG 套接字分开。VM 在私有 netns 用 UDP 验证 /proc/net/xt_quota、阈值事件 112 仅触发一次、规则删除和空间回收 |
+| [uid_sys_stats](../../../../drivers/misc/uid_sys_stats.c) | 每个活动 PID 空间单独结算 UID CPU 微秒数、前后台读写及 fsync/fdatasync，进程退出后保留总量。读 /proc/uid_cputime/show_uid_stat 与 /proc/uid_io/stats；root 或 GID 1000 写 /proc/uid_procstat/set 和 /proc/uid_cputime/remove_uid_range。测试包含跨空间同 UID 和范围删除 |
+| [f_accessory](../../../../drivers/usb/gadget/function/f_accessory.c) | configfs 名 accessory，设备 /dev/usb_accessory。VM 使用 dummy_hcd 模拟 USB 主机，三次枚举、读取协议版本 2、协商音频模式并在设备端读回，检查排他打开和清理 |
+| [f_audio_source](../../../../drivers/usb/gadget/function/f_audio_source.c) | configfs 名 audio_source，44.1 kHz 双声道 PCM。检查 /sys/class/android_usb/f_audio_source/pcm 未绑定为 -1 -1，控制器缺少等时端点时释放资源并恢复未绑定状态。dummy_hcd 不能验证实际音频播放 |
+
+USB 功能各是宿主单实例。原厂 C1 实测唯一 UDC fc000000.usb 已被 g_serial
+占用。只有 VM 在加载测试控制器前关闭 g_serial；主配置保留串口默认值。
+要使用实体 USB，需在宿主协调控制器归属，且不能依赖同一接口维持管理连接。
+[自测](android-extras.c) 只用于一次性 VM。dummy_hcd 从当前内核树单独构建，
+不属于 C1 模块包。
 
 ## 哪些取决于板子和 vendor 镜像
 

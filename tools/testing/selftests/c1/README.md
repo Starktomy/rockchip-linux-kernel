@@ -25,7 +25,7 @@ bash tools/testing/selftests/c1/virt.sh "$PWD" "$out"
 bash tools/testing/selftests/c1/ns-virt.sh "$out"
 ```
 
-Use a new output directory. The full profile is `6.1.141-c1ns3`.
+Use a new output directory. The full profile is `6.1.141-c1ns4`.
 The older `c1_myt_lab_defconfig` and `c1_myt_ns_defconfig` are
 intermediate profiles, not the integration target. Both VMs use disposable
 initramfs files without a network interface or host device passthrough.
@@ -43,6 +43,15 @@ initramfs files without a network interface or host device passthrough.
   mytfs settings, hard links and whiteouts, both software radios via
   Generic Netlink, the XH2A no-card ABI, private read-only mounts and
   time namespace creation without altering the realtime clock.
+  The layered tests also compare lower priority, option conflicts, inode
+  and xattr retention and opaque-directory persistence across remounts.
+  c1ns4 tests quota2 with loopback UDP and NFLOG, per-PID-namespace UID
+  accounting and USB configfs. The script builds a temporary dummy_hcd
+  module against this output tree, disables g_serial only inside the VM,
+  and checks three AOA v2 enumeration and audio-mode control cycles.
+  dummy_hcd lacks isochronous endpoints: each composite bind intentionally
+  fails with -ENODEV before the accessory-only retry. The test verifies
+  the PCM state rolls back. It does not test audio streaming or board USB.
 - `C1-NS61-PASS`: concurrent SELinux namespaces, duplicate mounts,
   parent constraints, descriptor passing, policy reload, limits and reuse.
   The full profile tests clone and unshare followed by fork. It runs
@@ -152,19 +161,21 @@ QEMU cannot establish hardware support for these operations.
 The namespace code is an experimental port of Stephen Smalley's
 [selinuxfs-unshare tree](https://github.com/stephensmalley/selinux-kernel/tree/1d9c9c83eb15443d8c4d8f91baa97fb25666c6c2/security/selinux),
 a fork of SELinuxProject/selinux-kernel. The C1 profile opts into
-CONFIG_SECURITY_SELINUX_PIDNS. The first process in each new PID
-namespace gets private policy state before publication. This applies to
-all new PID namespaces, even non-Android ones. Quota or permission
-failure aborts creation. After a failed first fork, discard the pending
-PID namespace. Descendants inherit state; joining an existing namespace
-with setns does not switch policy. Do not assume an external docker exec
-process has the credentials of a guest descendant.
+CONFIG_SECURITY_SELINUX_PIDNS. With CLONE_NEWPID, clone gives the child
+a private policy before it runs. In c1ns4 unshare switches the calling
+task immediately, before fork; use a dedicated launcher process. Its
+children inherit that state, and it retains the policy after PID 1 exits.
+These rules also affect non-Android containers. Quota or permission failure
+aborts creation. Joining an existing namespace with setns does not switch
+policy. Do not assume an external docker exec process has the credentials
+of a guest descendant.
 
 Use the original /init entrypoint, a private mount namespace and procfs.
 Do not pass the host selinuxfs through. Android must mount its own
 selinuxfs, load policy and switch to enforcing. Check this after boot:
 fresh child state alone is not enforcement. Parent restrictions still
-apply. Only the initial selinuxfs exposes quota controls. The C1 profile
+apply. Only the initial selinuxfs exposes quota controls and the unshare file.
+Reading unshare returns EINVAL in c1ns4. The C1 profile
 sets CONFIG_SECURITY_SELINUX_POLICYDB_33, limiting both policyvers and
 accepted policy formats to 33; the underlying port supports up to 35.
 
@@ -172,7 +183,7 @@ accepted policy formats to 33; the underlying port supports up to 35.
 
 Only for profiles with CONFIG_SECURITY_SELINUX_NS **without**
 CONFIG_SECURITY_SELINUX_PIDNS (e.g. c1ns2). The wrapper intentionally
-rejects an already unshared state. Do not prepend it on c1ns3.
+rejects an already unshared state. Do not prepend it on c1ns3 or c1ns4.
 
 Build a static binary outside the source tree:
 
