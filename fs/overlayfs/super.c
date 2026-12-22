@@ -17,6 +17,7 @@
 #include <linux/exportfs.h>
 #include <linux/file.h>
 #include "overlayfs.h"
+#include "params.h"
 
 MODULE_AUTHOR("Miklos Szeredi <miklos@szeredi.hu>");
 MODULE_DESCRIPTION("Overlay filesystem");
@@ -27,30 +28,33 @@ struct ovl_dir_cache;
 
 #define OVL_MAX_STACK 500
 
-static bool ovl_redirect_dir_def = IS_ENABLED(CONFIG_OVERLAY_FS_REDIRECT_DIR);
-module_param_named(redirect_dir, ovl_redirect_dir_def, bool, 0644);
+struct ovl_defaults ovl_defaults = {
+	.redirect_dir = IS_ENABLED(CONFIG_OVERLAY_FS_REDIRECT_DIR),
+	.redirect_always_follow = IS_ENABLED(CONFIG_OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW),
+	.index = IS_ENABLED(CONFIG_OVERLAY_FS_INDEX),
+	.nfs_export = IS_ENABLED(CONFIG_OVERLAY_FS_NFS_EXPORT),
+	.xino_auto = IS_ENABLED(CONFIG_OVERLAY_FS_XINO_AUTO),
+	.metacopy = IS_ENABLED(CONFIG_OVERLAY_FS_METACOPY),
+	.redirect_max = 256,
+};
+module_param_named(redirect_dir, ovl_defaults.redirect_dir, bool, 0644);
 MODULE_PARM_DESC(redirect_dir,
 		 "Default to on or off for the redirect_dir feature");
 
-static bool ovl_redirect_always_follow =
-	IS_ENABLED(CONFIG_OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW);
-module_param_named(redirect_always_follow, ovl_redirect_always_follow,
+module_param_named(redirect_always_follow, ovl_defaults.redirect_always_follow,
 		   bool, 0644);
 MODULE_PARM_DESC(redirect_always_follow,
 		 "Follow redirects even if redirect_dir feature is turned off");
 
-static bool ovl_index_def = IS_ENABLED(CONFIG_OVERLAY_FS_INDEX);
-module_param_named(index, ovl_index_def, bool, 0644);
+module_param_named(index, ovl_defaults.index, bool, 0644);
 MODULE_PARM_DESC(index,
 		 "Default to on or off for the inodes index feature");
 
-static bool ovl_nfs_export_def = IS_ENABLED(CONFIG_OVERLAY_FS_NFS_EXPORT);
-module_param_named(nfs_export, ovl_nfs_export_def, bool, 0644);
+module_param_named(nfs_export, ovl_defaults.nfs_export, bool, 0644);
 MODULE_PARM_DESC(nfs_export,
 		 "Default to on or off for the NFS export feature");
 
-static bool ovl_xino_auto_def = IS_ENABLED(CONFIG_OVERLAY_FS_XINO_AUTO);
-module_param_named(xino_auto, ovl_xino_auto_def, bool, 0644);
+module_param_named(xino_auto, ovl_defaults.xino_auto, bool, 0644);
 MODULE_PARM_DESC(xino_auto,
 		 "Auto enable xino feature");
 
@@ -62,8 +66,7 @@ static void ovl_entry_stack_free(struct ovl_entry *oe)
 		dput(oe->lowerstack[i].dentry);
 }
 
-static bool ovl_metacopy_def = IS_ENABLED(CONFIG_OVERLAY_FS_METACOPY);
-module_param_named(metacopy, ovl_metacopy_def, bool, 0644);
+module_param_named(metacopy, ovl_defaults.metacopy, bool, 0644);
 MODULE_PARM_DESC(metacopy,
 		 "Default to on or off for the metadata only copy up feature");
 
@@ -325,7 +328,7 @@ static int ovl_statfs(struct dentry *dentry, struct kstatfs *buf)
 	err = vfs_statfs(&path, buf);
 	if (!err) {
 		buf->f_namelen = ofs->namelen;
-		buf->f_type = OVERLAYFS_SUPER_MAGIC;
+		buf->f_type = dentry->d_sb->s_magic;
 	}
 
 	return err;
@@ -339,9 +342,7 @@ static bool ovl_force_readonly(struct ovl_fs *ofs)
 
 static const char *ovl_redirect_mode_def(const struct ovl_config *config)
 {
-	if (config->c1_layers)
-		return IS_ENABLED(CONFIG_MYT_FS_REDIRECT_DIR) ? "on" : "off";
-	return ovl_redirect_dir_def ? "on" : "off";
+	return READ_ONCE(ovl_params(config->c1_layers)->redirect_dir) ? "on" : "off";
 }
 
 static const char * const ovl_xino_str[] = {
@@ -350,9 +351,9 @@ static const char * const ovl_xino_str[] = {
 	"on",
 };
 
-static inline int ovl_xino_def(void)
+static inline int ovl_xino_def(const struct ovl_defaults *params)
 {
-	return ovl_xino_auto_def ? OVL_XINO_AUTO : OVL_XINO_OFF;
+	return READ_ONCE(params->xino_auto) ? OVL_XINO_AUTO : OVL_XINO_OFF;
 }
 
 /**
@@ -367,6 +368,7 @@ static int ovl_show_options(struct seq_file *m, struct dentry *dentry)
 {
 	struct super_block *sb = dentry->d_sb;
 	struct ovl_fs *ofs = sb->s_fs_info;
+	const struct ovl_defaults *params = ovl_params(ofs->config.c1_layers);
 
 	seq_show_option(m, "lowerdir", ofs->config.lowerdir);
 	if (ofs->config.upperdir) {
@@ -377,16 +379,16 @@ static int ovl_show_options(struct seq_file *m, struct dentry *dentry)
 		seq_puts(m, ",default_permissions");
 	if (strcmp(ofs->config.redirect_mode, ovl_redirect_mode_def(&ofs->config)) != 0)
 		seq_printf(m, ",redirect_dir=%s", ofs->config.redirect_mode);
-	if (ofs->config.c1_layers || ofs->config.index != ovl_index_def)
+	if (ofs->config.index != READ_ONCE(params->index))
 		seq_printf(m, ",index=%s", ofs->config.index ? "on" : "off");
 	if (!ofs->config.uuid)
 		seq_puts(m, ",uuid=off");
-	if (ofs->config.nfs_export != ovl_nfs_export_def)
+	if (ofs->config.nfs_export != READ_ONCE(params->nfs_export))
 		seq_printf(m, ",nfs_export=%s", ofs->config.nfs_export ?
 						"on" : "off");
-	if (ofs->config.c1_layers || (ofs->config.xino != ovl_xino_def() && !ovl_same_fs(sb)))
+	if (ofs->config.xino != ovl_xino_def(params) && !ovl_same_fs(sb))
 		seq_printf(m, ",xino=%s", ovl_xino_str[ofs->config.xino]);
-	if (ofs->config.c1_layers || ofs->config.metacopy != ovl_metacopy_def)
+	if (ofs->config.metacopy != READ_ONCE(params->metacopy))
 		seq_printf(m, ",metacopy=%s",
 			   ofs->config.metacopy ? "on" : "off");
 	if (ofs->config.ovl_volatile)
@@ -508,8 +510,7 @@ static int ovl_parse_redirect_mode(struct ovl_config *config, const char *mode)
 	} else if (strcmp(mode, "follow") == 0) {
 		config->redirect_follow = true;
 	} else if (strcmp(mode, "off") == 0) {
-		if (config->c1_layers ? IS_ENABLED(CONFIG_MYT_FS_REDIRECT_ALWAYS_FOLLOW) :
-		    ovl_redirect_always_follow)
+		if (READ_ONCE(ovl_params(config->c1_layers)->redirect_always_follow))
 			config->redirect_follow = true;
 	} else if (strcmp(mode, "nofollow") != 0) {
 		pr_err("bad mount option \"redirect_dir=%s\"\n",
@@ -2022,12 +2023,9 @@ static struct dentry *ovl_get_root(struct super_block *sb,
 	return root;
 }
 
-#ifdef CONFIG_MYT_FS
-static struct file_system_type c1_layer_type;
-#endif
-
 static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 {
+	const struct ovl_defaults *params;
 	struct path upperpath = { };
 	struct dentry *root_dentry;
 	struct ovl_entry *oe;
@@ -2057,21 +2055,15 @@ static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 	/* Is there a reason anyone would want not to share whiteouts? */
 	ofs->share_whiteout = true;
 
-	ofs->config.index = ovl_index_def;
-	ofs->config.uuid = true;
-	ofs->config.nfs_export = ovl_nfs_export_def;
-	ofs->config.xino = ovl_xino_def();
-	ofs->config.metacopy = ovl_metacopy_def;
 #ifdef CONFIG_MYT_FS
-	if (sb->s_type == &c1_layer_type) {
-		ofs->config.c1_layers = true;
-		ofs->config.index = IS_ENABLED(CONFIG_MYT_FS_INDEX);
-		ofs->config.nfs_export = false;
-		ofs->config.xino = IS_ENABLED(CONFIG_MYT_FS_XINO_AUTO) ?
-				   OVL_XINO_AUTO : OVL_XINO_OFF;
-		ofs->config.metacopy = IS_ENABLED(CONFIG_MYT_FS_METACOPY);
-	}
+	ofs->config.c1_layers = sb->s_type == &c1_layer_type;
 #endif
+	params = ovl_params(ofs->config.c1_layers);
+	ofs->config.index = READ_ONCE(params->index);
+	ofs->config.uuid = true;
+	ofs->config.nfs_export = READ_ONCE(params->nfs_export);
+	ofs->config.xino = ovl_xino_def(params);
+	ofs->config.metacopy = READ_ONCE(params->metacopy);
 	err = ovl_parse_opt((char *) data, &ofs->config);
 	if (err)
 		goto out_err;
@@ -2201,7 +2193,7 @@ static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 	/* Never override disk quota limits or use reserved space */
 	cap_lower(cred->cap_effective, CAP_SYS_RESOURCE);
 
-	sb->s_magic = OVERLAYFS_SUPER_MAGIC;
+	sb->s_magic = ofs->config.c1_layers ? EROFS_SUPER_MAGIC_V1 : OVERLAYFS_SUPER_MAGIC;
 	sb->s_xattr = ofs->config.userxattr ? ovl_user_xattr_handlers :
 		ovl_trusted_xattr_handlers;
 #ifdef CONFIG_MYT_FS
@@ -2251,16 +2243,6 @@ static struct file_system_type ovl_fs_type = {
 };
 MODULE_ALIAS_FS("overlay");
 
-#ifdef CONFIG_MYT_FS
-/* Historical directory mount ABI; deliberately not a block filesystem. */
-static struct file_system_type c1_layer_type = {
-	.owner		= THIS_MODULE,
-	.name		= "erofs",
-	.mount		= ovl_mount,
-	.kill_sb	= kill_anon_super,
-};
-#endif
-
 static void ovl_inode_init_once(void *foo)
 {
 	struct ovl_inode *oi = foo;
@@ -2285,6 +2267,7 @@ static int __init ovl_init(void)
 		err = register_filesystem(&ovl_fs_type);
 #ifdef CONFIG_MYT_FS
 		if (!err) {
+			c1_layer_type.mount = ovl_mount;
 			err = register_filesystem(&c1_layer_type);
 			if (err)
 				unregister_filesystem(&ovl_fs_type);

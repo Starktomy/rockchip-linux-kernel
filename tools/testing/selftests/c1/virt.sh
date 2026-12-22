@@ -26,6 +26,9 @@ if grep -qx 'CONFIG_LGINPUT=y' "$out/.config"; then
 fi
 if grep -qx 'CONFIG_MYT_FS=y' "$out/.config"; then
     flags+=(-DC1_MYT_FS)
+    if grep -qx 'kernel/fs/mytfs/mytfs.ko' "$out/modules.builtin"; then
+        flags+=(-DC1_LAYER_PARAMS)
+    fi
 fi
 "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" "${flags[@]}" -O2 -Wall -Wextra -Werror -static \
     "$here/virt-init.c" -o "$v/init"

@@ -15,9 +15,9 @@
 #include <linux/atomic.h>
 #include <linux/ratelimit.h>
 #include "overlayfs.h"
+#include "params.h"
 
-static unsigned short ovl_redirect_max = 256;
-module_param_named(redirect_max, ovl_redirect_max, ushort, 0644);
+module_param_named(redirect_max, ovl_defaults.redirect_max, ushort, 0644);
 MODULE_PARM_DESC(redirect_max,
 		 "Maximum length of absolute redirect xattr value");
 
@@ -973,7 +973,8 @@ static char *ovl_get_redirect(struct dentry *dentry, bool abs_redirect)
 {
 	char *buf, *ret;
 	struct dentry *d, *tmp;
-	int buflen = ovl_redirect_max + 1;
+	struct ovl_fs *ofs = dentry->d_sb->s_fs_info;
+	int buflen = READ_ONCE(ovl_params(ofs->config.c1_layers)->redirect_max) + 1;
 
 	if (!abs_redirect) {
 		ret = kstrndup(dentry->d_name.name, dentry->d_name.len,

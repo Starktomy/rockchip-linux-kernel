@@ -20,6 +20,7 @@
 #include <linux/ratelimit.h>
 #include <linux/exportfs.h>
 #include "overlayfs.h"
+#include "params.h"
 
 #define OVL_COPY_UP_CHUNK_SIZE (1 << 20)
 
@@ -34,7 +35,11 @@ static int ovl_ccup_get(char *buf, const struct kernel_param *param)
 	return sprintf(buf, "N\n");
 }
 
-module_param_call(check_copy_up, ovl_ccup_set, ovl_ccup_get, NULL, 0644);
+const struct kernel_param_ops ovl_check_copy_up_ops = {
+	.set = ovl_ccup_set,
+	.get = ovl_ccup_get,
+};
+module_param_cb(check_copy_up, &ovl_check_copy_up_ops, NULL, 0644);
 MODULE_PARM_DESC(check_copy_up, "Obsolete; does nothing");
 
 static bool ovl_must_copy_xattr(const char *name)

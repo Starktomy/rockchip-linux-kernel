@@ -70,6 +70,28 @@ static void dm(int ctl, unsigned long cmd)
 
 #ifdef C1_MYT_FS
 #include <sys/xattr.h>
+#ifdef C1_LAYER_PARAMS
+#include <sys/vfs.h>
+#define MYT "/sys/module/mytfs/parameters/"
+#define OVL "/sys/module/overlay/parameters/"
+
+static void parameter(const char *path, const char *value)
+{
+	char data[16] = {0};
+	int fd = opened(path, O_RDONLY);
+
+	REQUIRE(read(fd, data, sizeof(data) - 1) > 0 && !strcmp(data, value));
+	close(fd);
+}
+
+static void set_parameter(const char *path, char value)
+{
+	int fd = opened(path, O_WRONLY);
+
+	REQUIRE(write(fd, &value, 1) == 1);
+	close(fd);
+}
+#endif
 static void check_data(const char *path, const char *expected)
 {
 	char data[5] = {0};
@@ -95,6 +117,20 @@ static void test_layers(void)
 	REQUIRE(write(fd, "orig", 4) == 4);
 	close(fd);
 	REQUIRE(!mkdir("/mnt/lower/dir", 0700));
+#ifdef C1_LAYER_PARAMS
+	struct statfs fs;
+
+	parameter(MYT "metacopy", "Y\n");
+	parameter(MYT "redirect_dir", "Y\n");
+	parameter(MYT "redirect_always_follow", "N\n");
+	parameter(MYT "index", "Y\n");
+	parameter(MYT "xino_auto", "Y\n");
+	parameter(MYT "nfs_export", "N\n");
+	parameter(MYT "redirect_max", "256\n");
+	parameter(MYT "check_copy_up", "N\n");
+	REQUIRE(!link("/mnt/lower/base", "/mnt/lower/hard"));
+	close(opened("/mnt/lower/gone", O_CREAT | O_WRONLY));
+#endif
 	REQUIRE(!mount("c1", "/mnt/view", "erofs", MS_NODEV | MS_NOSUID, opts));
 	REQUIRE(!chmod("/mnt/view/base", 0640));
 	REQUIRE(getxattr("/mnt/upper/base", "trusted.erofs.metacopy", NULL, 0) >= 0);
@@ -106,6 +142,11 @@ static void test_layers(void)
 	fd = opened("/mnt/view/base", O_WRONLY);
 	REQUIRE(write(fd, "copy", 4) == 4 && !fsync(fd));
 	close(fd);
+#ifdef C1_LAYER_PARAMS
+	REQUIRE(!statfs("/mnt/view", &fs) && fs.f_type == 0xe0f5e1e2);
+	check_data("/mnt/view/hard", "copy");
+	REQUIRE(!unlink("/mnt/view/gone") && !access("/mnt/lower/gone", F_OK));
+#endif
 	REQUIRE(!umount("/mnt/view"));
 	check_data("/mnt/lower/base", "orig");
 	check_data("/mnt/upper/base", "copy");
@@ -113,7 +154,30 @@ static void test_layers(void)
 	check_data("/mnt/view/base", "copy");
 	REQUIRE(!access("/mnt/view/moved", F_OK) && access("/mnt/view/dir", F_OK));
 	REQUIRE(!umount("/mnt/view"));
+#ifdef C1_LAYER_PARAMS
+	set_parameter(MYT "metacopy", 'N');
+	set_parameter(MYT "index", 'N');
+	parameter(MYT "index", "N\n");
+	parameter(OVL "metacopy", "Y\n");
+	parameter(OVL "index", "N\n");
+	fd = opened("/mnt/lower/extra", O_CREAT | O_WRONLY);
+	REQUIRE(write(fd, "full", 4) == 4);
+	close(fd);
+	REQUIRE(!mount("c1", "/mnt/view", "erofs", 0, opts));
+	REQUIRE(access("/mnt/view/gone", F_OK) == -1 && errno == ENOENT);
+	REQUIRE(!chmod("/mnt/view/extra", 0640));
+	check_data("/mnt/upper/extra", "full");
+	REQUIRE(getxattr("/mnt/upper/extra", "trusted.erofs.metacopy", NULL, 0) < 0);
+	REQUIRE(!umount("/mnt/view"));
+	set_parameter(MYT "index", 'Y');
+	parameter(OVL "index", "N\n");
+#endif
 	REQUIRE(!mount("overlay", "/mnt/view", "overlay", 0, normal));
+#ifdef C1_LAYER_PARAMS
+	REQUIRE(!statfs("/mnt/view", &fs) && fs.f_type == 0x794c7630);
+	set_parameter(MYT "metacopy", 'Y');
+	puts("C1-OK mytfs: independent defaults, type, hard links, whiteout and full copy");
+#endif
 	REQUIRE(!chmod("/mnt/view/base", 0640));
 	REQUIRE(getxattr("/mnt/normal/base", "trusted.overlay.metacopy", NULL, 0) >= 0);
 	REQUIRE(getxattr("/mnt/normal/base", "trusted.erofs.metacopy", NULL, 0) < 0);
