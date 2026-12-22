@@ -29,18 +29,18 @@ static int opened(const char *path, int flags)
 	return fd;
 }
 
-static void test_devices(void)
+static void run_test(const char *path, const char *arg, int expected)
 {
 	int status;
 	pid_t pid = fork();
 
 	REQUIRE(pid >= 0);
 	if (!pid) {
-		execl("/c1-uapi", "c1-uapi", NULL);
+		execl(path, path, arg, NULL);
 		_exit(127);
 	}
 	REQUIRE(waitpid(pid, &status, 0) == pid);
-	REQUIRE(WIFEXITED(status) && !WEXITSTATUS(status));
+	REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == expected);
 }
 
 static void dm(int ctl, unsigned long cmd)
@@ -170,7 +170,16 @@ int main(void)
 	REQUIRE(read(fd, vers, sizeof(vers)-1) > 0 && atoi(vers) >= 33);
 	close(fd);
 	printf("C1-OK global SELinux policyvers=%s (no namespace test)\n", vers);
-	test_devices();
+	run_test("/c1-uapi", NULL, 0);
+#ifdef C1_INPUT
+	run_test("/c1-input-map", "0", 0);
+	run_test("/c1-input-map", "15", 0);
+	run_test("/c1-input-map", "29", 0);
+	run_test("/c1-input-map", "30", 2);
+	REQUIRE(!unlink("/dev/myinput29"));
+	run_test("/c1-input-map", "29", 1);
+	puts("C1-VM map: slots 0/15/29, rejected 30 and missing controller");
+#endif
 	storage();
 	puts("C1-VIRT-PASS");
 	reboot(RB_POWER_OFF);

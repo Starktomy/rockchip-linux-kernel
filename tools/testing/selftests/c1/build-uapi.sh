@@ -7,6 +7,9 @@ src=$(realpath "$1")
 out=$(realpath "$2")
 here=$(dirname "$(realpath "$0")")
 flags=()
+if grep -qx 'CONFIG_LGINPUT=y' "$out/.config"; then
+    flags+=(-DC1_INPUT "$here/input.c")
+fi
 if grep -qx 'CONFIG_ION_SYSTEM_HEAP=y' "$out/.config"; then
     flags+=(-DC1_ION -iquote "$src/include/uapi/linux")
 fi

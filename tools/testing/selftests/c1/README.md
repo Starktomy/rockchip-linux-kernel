@@ -62,7 +62,10 @@ Build the standalone device test using the same compiler and full profile
 as virt.sh. It uses its own buffers and opens Binder devices only to query
 their version and device numbers. It has no mount, shutdown, module loading
 or policy operations. Only the VM checks exact pool deltas and the ION
-length overflow case. Do not use the VM init as the board probe.
+length overflow case. The input probe requires a fresh 720x1280 profile;
+it reads only capability metadata on the board. Only the diskless VM
+exercises control writes and reads synthetic events. Do not use the VM init
+as the board probe.
 
 ~~~sh
 bash tools/testing/selftests/c1/build-uapi.sh "$PWD" "$out" "$out/c1-uapi"
@@ -82,10 +85,50 @@ Copy stock-uapi.log back and compare it with the guest log:
 python3 tools/testing/selftests/c1/compare-uapi.py stock-uapi.log "$out/virt.log"
 ~~~
 
-The comparison requires identical test binaries and all 16 common success
+The comparison requires identical test binaries and all 17 common success
 markers. ION initial zeroing is reported separately for each mask and
 cache mode. Only the Boolean result is logged. The candidate must always
 return zeroed pages even if a stock allocation did not.
+
+## Optional C1 input devices
+
+The full profile registers 30 named touchscreen/keypad pairs. The VM tests
+two contacts, movement, release, all five navigation keys, dimensions,
+invalid batches, isolation and final writer cleanup. It also checks mapping
+at indices 0, 15 and 29 and failure on an invalid or missing controller.
+
+Build a host-side mapper for the new driver:
+
+~~~sh
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static \
+    tools/testing/selftests/c1/input-map.c -o "$out/c1-input-map"
+~~~
+
+On the target host run `c1-input-map 0` (index 0..29). It prints three
+Docker argv entries, one per line. Check exit status before using the
+output. Reserve the index for one instance for its entire lifetime. The
+mapper checks parentage and character device numbers; it does not allocate
+indices. Do not expose a host input directory, wildcard device rules or
+privileged mode. Keep the virtual devices off desktop seats. The stock
+kernel's single controller is not supported by this mapper.
+
+This is an optional path for a runtime explicitly using LG input. A stock
+C1 Q14 V3 container exposed only event0 (pmic_pwrkey) in our test; keep the
+stock profile separate. The input controller protocol is not the player's
+network control protocol. See [ABI notes](COMPATIBILITY.zh-CN.md).
+
+## Board-only DMA import test
+
+Run `sudo python3 -ISB media-import.py` on a C1 with 64-bit Python,
+4 KiB pages, CSF UK 1.18 and MPP. For each of the six DMA heaps the test
+writes a private 283-page buffer, holds DRM PRIME imports on all render
+nodes, imports it into both MPP clients and Mali, releases the imports,
+and checks the entire buffer on a fresh CPU mapping. It does not log
+addresses or buffer contents. Mali frees the pending UMM cookie before
+GPU mapping. No rendering, scanout, NPU or codec work is submitted.
+QEMU cannot establish hardware support for these operations.
+
+## SELinux namespace setup
 
 The namespace code is an experimental port of Stephen Smalley's
 [selinuxfs-unshare tree](https://github.com/stephensmalley/selinux-kernel/tree/1d9c9c83eb15443d8c4d8f91baa97fb25666c6c2/security/selinux),
@@ -121,5 +164,5 @@ Exit 125 means setup failed; 126 means exec failed. Once exec succeeds,
 the actual init must mount selinuxfs and load its policy. The runtime
 must still verify enforcement and service readiness after boot.
 
-These tests do not exercise the RK3588 hardware, Mali firmware, MPP, TEE,
+The VM tests do not exercise the RK3588 hardware, Mali firmware, MPP, TEE,
 board boot chain, or Android boot. Image is not a flashable boot image.

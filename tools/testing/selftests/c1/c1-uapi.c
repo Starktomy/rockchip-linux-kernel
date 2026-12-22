@@ -217,18 +217,19 @@ static void ion_buffers(int isolated)
 					else if (m[i])
 						initially_zero = 0;
 				}
-				if (!pass)
+				if (!pass) {
+					/* Identify the case before readback. */
+					printf("C1-OBS ION mask=%d cached=%d initially_zero=%d\n",
+					       mask, flags, initially_zero);
+					if (isolated)
+						REQUIRE(initially_zero);
 					memset(m, 0xab, 12288);
+				}
 				s.flags |= DMA_BUF_SYNC_END;
 				REQUIRE(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &s));
 				REQUIRE(!munmap(m, 12288));
 			}
 			close(fd);
-			/* Report the initial state, never the underlying bytes. */
-			printf("C1-OBS ION mask=%d cached=%d initially_zero=%d\n",
-			       mask, flags, initially_zero);
-			if (isolated)
-				REQUIRE(initially_zero);
 		}
 	}
 	close(ctl);
@@ -255,6 +256,10 @@ static void ion_buffers(int isolated)
 }
 #endif
 
+#ifdef C1_INPUT
+void test_input(int isolated);
+#endif
+
 int main(void)
 {
 	static const char * const heaps[] = {"system", "system-uncached", "system-dma32",
@@ -276,6 +281,9 @@ int main(void)
 #ifdef C1_RK_PHYS
 	puts("C1-OK CMA: own FD accepted, other heaps rejected");
 #endif
+#endif
+#ifdef C1_INPUT
+	test_input(getppid() == 1 && !access("/c1-virt-only", F_OK));
 #endif
 	puts("C1-UAPI-PASS");
 	return 0;

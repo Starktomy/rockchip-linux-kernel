@@ -10,6 +10,13 @@ v=$(mktemp -d)
 trap 'rm -rf -- "$v"' EXIT
 bash "$here/build-uapi.sh" "$src" "$out" "$v/c1-uapi"
 flags=()
+map_spec=
+if grep -qx 'CONFIG_LGINPUT=y' "$out/.config"; then
+    flags+=(-DC1_INPUT)
+    "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
+        "$here/input-map.c" -o "$v/c1-input-map"
+    map_spec="file /c1-input-map $v/c1-input-map 0755 0 0"
+fi
 if grep -qx 'CONFIG_MYT_FS=y' "$out/.config"; then
     flags+=(-DC1_MYT_FS)
 fi
@@ -27,6 +34,7 @@ dir /c1-virt-only 0700 0 0
 file /init $v/init 0755 0 0
 file /c1-uapi $v/c1-uapi 0755 0 0
 file /disk $v/disk 0600 0 0
+$map_spec
 SPEC
 "$out/usr/gen_init_cpio" "$v/spec" | gzip -1 > "$v/ramfs.gz"
 sha256sum "$out/arch/arm64/boot/Image" "$v/c1-uapi"

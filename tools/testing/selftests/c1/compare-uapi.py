@@ -18,7 +18,8 @@ def parse(path):
               not s.startswith(("C1-OK global SELinux", "C1-OK page pool:"))]
     observations = dict(re.findall(r"^C1-OBS (ION mask=[123] cached=[01]) "
                                    r"initially_zero=([01])$", log, re.M))
-    if len(set(checks)) != 16 or len(checks) != 16 or len(observations) != 6:
+    if (len(set(checks)) != 17 or len(checks) != 17 or len(observations) != 6 or
+            not any(s.startswith("C1-OK input: 30 pairs,") for s in checks)):
         raise SystemExit(f"{path}: incomplete full C1 device coverage")
     return hashes[0], checks, observations
 
