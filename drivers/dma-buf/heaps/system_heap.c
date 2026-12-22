@@ -21,8 +21,21 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
-static struct dma_heap *sys_heap;
-static struct dma_heap *sys_uncached_heap;
+struct system_heap_type {
+	const char *name;
+	bool uncached;
+	bool dma32;
+	bool ready;
+};
+
+static struct system_heap_type system_heaps[] = {
+	{ .name = "system" },
+	{ .name = "system-uncached", .uncached = true },
+#ifdef CONFIG_DMABUF_HEAPS_C1
+	{ .name = "system-dma32", .dma32 = true },
+	{ .name = "system-uncached-dma32", .uncached = true, .dma32 = true },
+#endif
+};
 
 struct system_heap_buffer {
 	struct dma_heap *heap;
@@ -438,9 +451,10 @@ static const struct dma_buf_ops system_heap_buf_ops = {
 };
 
 static struct page *alloc_largest_available(unsigned long size,
-					    unsigned int max_order)
+					    unsigned int max_order, bool dma32)
 {
 	struct page *page;
+	gfp_t flags;
 	int i;
 
 	for (i = 0; i < NUM_ORDERS; i++) {
@@ -449,9 +463,16 @@ static struct page *alloc_largest_available(unsigned long size,
 		if (max_order < orders[i])
 			continue;
 
-		page = alloc_pages(order_flags[i], orders[i]);
+		flags = order_flags[i];
+		if (dma32)
+			flags = (flags & ~__GFP_HIGHMEM) | GFP_DMA32;
+		page = alloc_pages(flags, orders[i]);
 		if (!page)
 			continue;
+		if (dma32 && page_to_phys(page) + page_size(page) - 1 > DMA_BIT_MASK(32)) {
+			__free_pages(page, orders[i]);
+			continue;
+		}
 		return page;
 	}
 	return NULL;
@@ -460,9 +481,9 @@ static struct page *alloc_largest_available(unsigned long size,
 static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 					       unsigned long len,
 					       unsigned long fd_flags,
-					       unsigned long heap_flags,
-					       bool uncached)
+					       unsigned long heap_flags)
 {
+	struct system_heap_type *type = dma_heap_get_drvdata(heap);
 	struct system_heap_buffer *buffer;
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
 	unsigned long size_remaining = len;
@@ -474,6 +495,9 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 	struct page *page, *tmp_page;
 	int i, ret = -ENOMEM;
 
+	if (!smp_load_acquire(&type->ready))
+		return ERR_PTR(-EBUSY);
+
 	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
 	if (!buffer)
 		return ERR_PTR(-ENOMEM);
@@ -482,7 +506,7 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 	mutex_init(&buffer->lock);
 	buffer->heap = heap;
 	buffer->len = len;
-	buffer->uncached = uncached;
+	buffer->uncached = type->uncached;
 
 	INIT_LIST_HEAD(&pages);
 	i = 0;
@@ -496,7 +520,7 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 			goto free_buffer;
 		}
 
-		page = alloc_largest_available(size_remaining, max_order);
+		page = alloc_largest_available(size_remaining, max_order, type->dma32);
 		if (!page)
 			goto free_buffer;
 
@@ -536,7 +560,11 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
 	 * unmap it now so we don't get corruption later on.
 	 */
 	if (buffer->uncached) {
-		dma_map_sgtable(dma_heap_get_dev(heap), table, DMA_BIDIRECTIONAL, 0);
+		ret = dma_map_sgtable(dma_heap_get_dev(heap), table, DMA_BIDIRECTIONAL, 0);
+		if (ret) {
+			dma_buf_put(dmabuf);
+			return ERR_PTR(ret);
+		}
 		dma_unmap_sgtable(dma_heap_get_dev(heap), table, DMA_BIDIRECTIONAL, 0);
 	}
 
@@ -557,63 +585,34 @@ free_buffer:
 	return ERR_PTR(ret);
 }
 
-static struct dma_buf *system_heap_allocate(struct dma_heap *heap,
-					    unsigned long len,
-					    unsigned long fd_flags,
-					    unsigned long heap_flags)
-{
-	return system_heap_do_allocate(heap, len, fd_flags, heap_flags, false);
-}
 static const struct dma_heap_ops system_heap_ops = {
-	.allocate = system_heap_allocate,
-};
-
-static struct dma_buf *system_uncached_heap_allocate(struct dma_heap *heap,
-						     unsigned long len,
-						     unsigned long fd_flags,
-						     unsigned long heap_flags)
-{
-	return system_heap_do_allocate(heap, len, fd_flags, heap_flags, true);
-}
-
-/* Dummy function to be used until we can call coerce_mask_and_coherent */
-static struct dma_buf *system_uncached_heap_not_initialized(struct dma_heap *heap,
-							    unsigned long len,
-							    unsigned long fd_flags,
-							    unsigned long heap_flags)
-{
-	return ERR_PTR(-EBUSY);
-}
-
-static struct dma_heap_ops system_uncached_heap_ops = {
-	/* After system_heap_create is complete, we will swap this */
-	.allocate = system_uncached_heap_not_initialized,
+	.allocate = system_heap_do_allocate,
 };
 
 static int system_heap_create(void)
 {
-	struct dma_heap_export_info exp_info;
+	unsigned int i;
 
-	exp_info.name = "system";
-	exp_info.ops = &system_heap_ops;
-	exp_info.priv = NULL;
+	for (i = 0; i < ARRAY_SIZE(system_heaps); i++) {
+		struct system_heap_type *type = &system_heaps[i];
+		struct dma_heap_export_info info = {
+			.name = type->name, .ops = &system_heap_ops, .priv = type,
+		};
+		struct dma_heap *heap = dma_heap_add(&info);
+		int ret;
 
-	sys_heap = dma_heap_add(&exp_info);
-	if (IS_ERR(sys_heap))
-		return PTR_ERR(sys_heap);
+		if (IS_ERR(heap))
+			return PTR_ERR(heap);
+		if (type->uncached) {
+			u64 mask = type->dma32 ? DMA_BIT_MASK(32) : DMA_BIT_MASK(64);
 
-	exp_info.name = "system-uncached";
-	exp_info.ops = &system_uncached_heap_ops;
-	exp_info.priv = NULL;
-
-	sys_uncached_heap = dma_heap_add(&exp_info);
-	if (IS_ERR(sys_uncached_heap))
-		return PTR_ERR(sys_uncached_heap);
-
-	dma_coerce_mask_and_coherent(dma_heap_get_dev(sys_uncached_heap), DMA_BIT_MASK(64));
-	mb(); /* make sure we only set allocate after dma_mask is set */
-	system_uncached_heap_ops.allocate = system_uncached_heap_allocate;
-
+			ret = dma_coerce_mask_and_coherent(dma_heap_get_dev(heap), mask);
+			if (ret)
+				return ret;
+		}
+		/* The cdev is visible before dma_heap_add() returns. */
+		smp_store_release(&type->ready, true);
+	}
 	return 0;
 }
 module_init(system_heap_create);
