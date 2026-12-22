@@ -6,6 +6,7 @@
  */
 
 struct ovl_config {
+	bool c1_layers;
 	char *lowerdir;
 	char *upperdir;
 	char *workdir;

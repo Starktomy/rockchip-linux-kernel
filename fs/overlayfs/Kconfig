@@ -124,3 +124,36 @@ config OVERLAY_FS_METACOPY
 	  that doesn't support this feature will have unexpected results.
 
 	  If unsure, say N.
+
+config MYT_FS
+	bool "Legacy C1 layered mounts (not block EROFS)"
+	depends on OVERLAY_FS=y && EROFS_FS=n
+	help
+	  Implement the C1 directory-based mount ABI using OverlayFS, with a
+	  separate internal xattr namespace. The original userspace requests
+	  type "erofs" with lowerdir/upperdir/workdir; this profile is mutually
+	  exclusive with standard block EROFS. Only use on C1 hosts requiring
+	  that ABI. No block image is accepted. Standard VFS permission checks,
+	  mount options, timestamps and space accounting remain in effect.
+
+if MYT_FS
+config MYT_FS_REDIRECT_DIR
+	bool "Redirect renamed C1 directories"
+	default y
+
+config MYT_FS_REDIRECT_ALWAYS_FOLLOW
+	bool "Follow C1 redirects even with redirect_dir=off"
+
+config MYT_FS_INDEX
+	bool "Index copied-up C1 inodes"
+	default y
+
+config MYT_FS_XINO_AUTO
+	bool "Automatically enable extended C1 inode numbers"
+	default y
+
+config MYT_FS_METACOPY
+	bool "Use metadata-only C1 copy-up"
+	depends on MYT_FS_REDIRECT_DIR
+	default y
+endif

@@ -23,6 +23,8 @@ enum ovl_path_type {
 #define OVL_TYPE_MERGE(type)	((type) & __OVL_PATH_MERGE)
 #define OVL_TYPE_ORIGIN(type)	((type) & __OVL_PATH_ORIGIN)
 
+#define C1_XATTR_TRUSTED_PREFIX XATTR_TRUSTED_PREFIX "erofs."
+#define C1_XATTR_USER_PREFIX XATTR_USER_PREFIX "erofs."
 #define OVL_XATTR_NAMESPACE "overlay."
 #define OVL_XATTR_TRUSTED_PREFIX XATTR_TRUSTED_PREFIX OVL_XATTR_NAMESPACE
 #define OVL_XATTR_USER_PREFIX XATTR_USER_PREFIX OVL_XATTR_NAMESPACE
@@ -118,8 +120,11 @@ struct ovl_fh {
 				 offsetof(struct ovl_fb, fid))
 
 extern const char *const ovl_xattr_table[][2];
+extern const char *const c1_xattr_table[][2];
 static inline const char *ovl_xattr(struct ovl_fs *ofs, enum ovl_xattr ox)
 {
+	if (IS_ENABLED(CONFIG_MYT_FS) && ofs->config.c1_layers)
+		return c1_xattr_table[ox][ofs->config.userxattr];
 	return ovl_xattr_table[ox][ofs->config.userxattr];
 }
 

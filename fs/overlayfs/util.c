@@ -652,6 +652,23 @@ const char *const ovl_xattr_table[][2] = {
 	OVL_XATTR_TAB_ENTRY(OVL_XATTR_PROTATTR),
 };
 
+#ifdef CONFIG_MYT_FS
+#define C1_XATTR_TAB_ENTRY(x) \
+	[x] = { [false] = C1_XATTR_TRUSTED_PREFIX x ## _POSTFIX, \
+		[true] = C1_XATTR_USER_PREFIX x ## _POSTFIX }
+
+const char *const c1_xattr_table[][2] = {
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_OPAQUE),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_REDIRECT),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_ORIGIN),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_IMPURE),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_NLINK),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_UPPER),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_METACOPY),
+	C1_XATTR_TAB_ENTRY(OVL_XATTR_PROTATTR),
+};
+#endif
+
 int ovl_check_setxattr(struct ovl_fs *ofs, struct dentry *upperdentry,
 		       enum ovl_xattr ox, const void *value, size_t size,
 		       int xerr)

@@ -333,6 +333,10 @@ bool ovl_is_private_xattr(struct super_block *sb, const char *name)
 {
 	struct ovl_fs *ofs = sb->s_fs_info;
 
+	if (IS_ENABLED(CONFIG_MYT_FS) && ofs->config.c1_layers)
+		return strstarts(name, ofs->config.userxattr ?
+				      C1_XATTR_USER_PREFIX : C1_XATTR_TRUSTED_PREFIX);
+
 	if (ofs->config.userxattr)
 		return strncmp(name, OVL_XATTR_USER_PREFIX,
 			       sizeof(OVL_XATTR_USER_PREFIX) - 1) == 0;

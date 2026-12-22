@@ -337,8 +337,10 @@ static bool ovl_force_readonly(struct ovl_fs *ofs)
 	return (!ovl_upper_mnt(ofs) || !ofs->workdir);
 }
 
-static const char *ovl_redirect_mode_def(void)
+static const char *ovl_redirect_mode_def(const struct ovl_config *config)
 {
+	if (config->c1_layers)
+		return IS_ENABLED(CONFIG_MYT_FS_REDIRECT_DIR) ? "on" : "off";
 	return ovl_redirect_dir_def ? "on" : "off";
 }
 
@@ -373,18 +375,18 @@ static int ovl_show_options(struct seq_file *m, struct dentry *dentry)
 	}
 	if (ofs->config.default_permissions)
 		seq_puts(m, ",default_permissions");
-	if (strcmp(ofs->config.redirect_mode, ovl_redirect_mode_def()) != 0)
+	if (strcmp(ofs->config.redirect_mode, ovl_redirect_mode_def(&ofs->config)) != 0)
 		seq_printf(m, ",redirect_dir=%s", ofs->config.redirect_mode);
-	if (ofs->config.index != ovl_index_def)
+	if (ofs->config.c1_layers || ofs->config.index != ovl_index_def)
 		seq_printf(m, ",index=%s", ofs->config.index ? "on" : "off");
 	if (!ofs->config.uuid)
 		seq_puts(m, ",uuid=off");
 	if (ofs->config.nfs_export != ovl_nfs_export_def)
 		seq_printf(m, ",nfs_export=%s", ofs->config.nfs_export ?
 						"on" : "off");
-	if (ofs->config.xino != ovl_xino_def() && !ovl_same_fs(sb))
+	if (ofs->config.c1_layers || (ofs->config.xino != ovl_xino_def() && !ovl_same_fs(sb)))
 		seq_printf(m, ",xino=%s", ovl_xino_str[ofs->config.xino]);
-	if (ofs->config.metacopy != ovl_metacopy_def)
+	if (ofs->config.c1_layers || ofs->config.metacopy != ovl_metacopy_def)
 		seq_printf(m, ",metacopy=%s",
 			   ofs->config.metacopy ? "on" : "off");
 	if (ofs->config.ovl_volatile)
@@ -506,7 +508,8 @@ static int ovl_parse_redirect_mode(struct ovl_config *config, const char *mode)
 	} else if (strcmp(mode, "follow") == 0) {
 		config->redirect_follow = true;
 	} else if (strcmp(mode, "off") == 0) {
-		if (ovl_redirect_always_follow)
+		if (config->c1_layers ? IS_ENABLED(CONFIG_MYT_FS_REDIRECT_ALWAYS_FOLLOW) :
+		    ovl_redirect_always_follow)
 			config->redirect_follow = true;
 	} else if (strcmp(mode, "nofollow") != 0) {
 		pr_err("bad mount option \"redirect_dir=%s\"\n",
@@ -524,7 +527,7 @@ static int ovl_parse_opt(char *opt, struct ovl_config *config)
 	bool metacopy_opt = false, redirect_opt = false;
 	bool nfs_export_opt = false, index_opt = false;
 
-	config->redirect_mode = kstrdup(ovl_redirect_mode_def(), GFP_KERNEL);
+	config->redirect_mode = kstrdup(ovl_redirect_mode_def(config), GFP_KERNEL);
 	if (!config->redirect_mode)
 		return -ENOMEM;
 
@@ -1168,6 +1171,40 @@ static const struct xattr_handler *ovl_user_xattr_handlers[] = {
 	&ovl_other_xattr_handler,
 	NULL
 };
+
+#ifdef CONFIG_MYT_FS
+static const struct xattr_handler c1_own_trusted_xattr_handler = {
+	.prefix	= C1_XATTR_TRUSTED_PREFIX,
+	.get = ovl_own_xattr_get,
+	.set = ovl_own_xattr_set,
+};
+
+static const struct xattr_handler c1_own_user_xattr_handler = {
+	.prefix	= C1_XATTR_USER_PREFIX,
+	.get = ovl_own_xattr_get,
+	.set = ovl_own_xattr_set,
+};
+
+static const struct xattr_handler *c1_trusted_xattr_handlers[] = {
+#ifdef CONFIG_FS_POSIX_ACL
+	&ovl_posix_acl_access_xattr_handler,
+	&ovl_posix_acl_default_xattr_handler,
+#endif
+	&c1_own_trusted_xattr_handler,
+	&ovl_other_xattr_handler,
+	NULL
+};
+
+static const struct xattr_handler *c1_user_xattr_handlers[] = {
+#ifdef CONFIG_FS_POSIX_ACL
+	&ovl_posix_acl_access_xattr_handler,
+	&ovl_posix_acl_default_xattr_handler,
+#endif
+	&c1_own_user_xattr_handler,
+	&ovl_other_xattr_handler,
+	NULL
+};
+#endif
 
 static int ovl_setup_trap(struct super_block *sb, struct dentry *dir,
 			  struct inode **ptrap, const char *name)
@@ -1985,6 +2022,10 @@ static struct dentry *ovl_get_root(struct super_block *sb,
 	return root;
 }
 
+#ifdef CONFIG_MYT_FS
+static struct file_system_type c1_layer_type;
+#endif
+
 static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 {
 	struct path upperpath = { };
@@ -2021,6 +2062,16 @@ static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 	ofs->config.nfs_export = ovl_nfs_export_def;
 	ofs->config.xino = ovl_xino_def();
 	ofs->config.metacopy = ovl_metacopy_def;
+#ifdef CONFIG_MYT_FS
+	if (sb->s_type == &c1_layer_type) {
+		ofs->config.c1_layers = true;
+		ofs->config.index = IS_ENABLED(CONFIG_MYT_FS_INDEX);
+		ofs->config.nfs_export = false;
+		ofs->config.xino = IS_ENABLED(CONFIG_MYT_FS_XINO_AUTO) ?
+				   OVL_XINO_AUTO : OVL_XINO_OFF;
+		ofs->config.metacopy = IS_ENABLED(CONFIG_MYT_FS_METACOPY);
+	}
+#endif
 	err = ovl_parse_opt((char *) data, &ofs->config);
 	if (err)
 		goto out_err;
@@ -2153,6 +2204,11 @@ static int ovl_fill_super(struct super_block *sb, void *data, int silent)
 	sb->s_magic = OVERLAYFS_SUPER_MAGIC;
 	sb->s_xattr = ofs->config.userxattr ? ovl_user_xattr_handlers :
 		ovl_trusted_xattr_handlers;
+#ifdef CONFIG_MYT_FS
+	if (ofs->config.c1_layers)
+		sb->s_xattr = ofs->config.userxattr ? c1_user_xattr_handlers :
+			      c1_trusted_xattr_handlers;
+#endif
 	sb->s_fs_info = ofs;
 	sb->s_flags |= SB_POSIXACL;
 	sb->s_iflags |= SB_I_SKIP_SYNC;
@@ -2195,6 +2251,16 @@ static struct file_system_type ovl_fs_type = {
 };
 MODULE_ALIAS_FS("overlay");
 
+#ifdef CONFIG_MYT_FS
+/* Historical directory mount ABI; deliberately not a block filesystem. */
+static struct file_system_type c1_layer_type = {
+	.owner		= THIS_MODULE,
+	.name		= "erofs",
+	.mount		= ovl_mount,
+	.kill_sb	= kill_anon_super,
+};
+#endif
+
 static void ovl_inode_init_once(void *foo)
 {
 	struct ovl_inode *oi = foo;
@@ -2217,6 +2283,15 @@ static int __init ovl_init(void)
 	err = ovl_aio_request_cache_init();
 	if (!err) {
 		err = register_filesystem(&ovl_fs_type);
+#ifdef CONFIG_MYT_FS
+		if (!err) {
+			err = register_filesystem(&c1_layer_type);
+			if (err)
+				unregister_filesystem(&ovl_fs_type);
+			else
+				pr_info("C1 erofs directory overlay ABI enabled (no block EROFS)\n");
+		}
+#endif
 		if (!err)
 			return 0;
 
@@ -2229,6 +2304,9 @@ static int __init ovl_init(void)
 
 static void __exit ovl_exit(void)
 {
+#ifdef CONFIG_MYT_FS
+	unregister_filesystem(&c1_layer_type);
+#endif
 	unregister_filesystem(&ovl_fs_type);
 
 	/*
