@@ -1,0 +1,49 @@
+# C1 Android 容器：内核接口从哪来、给谁用
+
+主分支 `c1/myt-6.1.141`，基线 Rockchip `develop-6.1` 的
+`b4ef083dc0c3608e744deabb43dc6b781aadbe6e`，配置
+[`c1_myt_defconfig`](../../../../arch/arm64/configs/c1_myt_defconfig)。
+容器使用宿主内核。镜像里的 Android 进程通过设备节点、ioctl、挂载和系统调用
+使用内核；这些接口大多编入 Image，并不对应一组需要装载的 .ko。
+
+## 哪些来自 Android
+
+| 接口 | 本分支的来源和改动 | 兼容对象 |
+| --- | --- | --- |
+| Binder | Android 的 IPC 驱动，Linux 和 Rockchip 6.1 已有。保留基线 [drivers/android](../../../../drivers/android)，配置 36 个静态设备，关闭 BinderFS | 框架与系统服务用 binder；传统 HIDL 硬件服务用 hwbinder；部分厂商服务用 vndbinder。现代 AIDL HAL 也可用 binder |
+| ashmem | 从 Android Common `498f91c17b0822a09aede17d26a63bf8c6813725` 回移，适配 6.1 的 VMA 接口，见 `71aa46fe5` | 仍打开 /dev/ashmem、调用 ASHMEM_* ioctl 的用户空间。开启 memfd 不会自动提供这个设备 |
+| DMA heap 页池 | 从 Android Common android14-6.1 引入 page_pool，适配清零、回收和 DMA32 分池，见 `ed166f990` | 缓解图形、视频缓冲区反复分配的开销，提供 total_pools_kb 统计。属优化，未证明是启动条件 |
+| ION | 旧 Android 分配接口。用 Linux DMA heap 实现[兼容层](../../../../drivers/dma-buf/heaps/ion_compat.c)，见 `36dc26c1a` | 旧库通过 /dev/ion 查询堆、按掩码分配并取得 dma-buf FD。只支持 HEAP_QUERY、ALLOC，不是完整的旧式 handle API |
+
+每个 Binder 设备有独立的服务管理器。第 1 槽把宿主 binder1、2、3 映射为容器
+binder、hwbinder、vndbinder；第 2 槽用 4、5、6，以此类推。36 个设备给出
+12 组三元组，不能据此承诺 12 台同时开机。隔离还取决于运行时限制各容器可见的设备。
+
+## 哪些来自 Linux 或容器适配
+
+| 能力 | 用途与边界 |
+| --- | --- |
+| SELinux | Linux 安全模块。Android 自带策略、标签和装载流程，限制应用、系统服务、设备和 Binder 之间的访问。策略文件属于镜像，不是内核驱动 |
+| SELinux namespace | 从 Stephen Smalley 的实验内核 `1d9c9c83eb15443d8c4d8f91baa97fb25666c6c2` 回移，见 `cc3724be9`、`f284d74b8`。子空间单独挂载 selinuxfs、加载策略并执行父约束。普通 PID / mount namespace 不会自动提供它 |
+| loop、dm-linear、ext4 | loop 把 super.img 等普通文件变成块设备；Android init 解析动态分区元数据，用 dm-linear 映射 system、vendor 等逻辑分区，再挂 ext4。userdata.img 也可经 loop 挂为 /data。dm-verity、dm-crypt 编入不代表每次启用 |
+| xattr、quota、FUSE | security.selinux 扩展属性存文件标签；quota 做容量统计与限制；FUSE 供 Android 用户态文件系统和共享存储使用 |
+| OverlayFS、MYT_FS | Docker overlay2 使用普通 OverlayFS。自建的 MYT_FS 是基于 OverlayFS 的可选目录挂载兼容实现，注册名 erofs，不是标准块设备 EROFS。见 `d72de1d23`，不能替代 ext4 动态分区 |
+| cgroup、namespace、seccomp | 宿主做进程、挂载、网络和资源管理。Android 的任务分组与 /acct 等还依赖运行时挂载布局。只编译内核选项不够 |
+| PSI、BPF、netfilter | 分别供内存压力监测（如 lmkd）、网络统计与过滤等使用。具体路径由镜像配置和用户空间服务决定 |
+
+原厂 C1 把 SELinux 空间建立关联到 PID namespace 创建。本分支采用显式接口：
+参考程序 [c1-preinit](c1-preinit.c) 在容器 PID 1 中切换状态，核对父子
+selinuxfs 设备不同，再 exec 原 /init。它不加载宿主策略，不修改全局 PID 创建行为。
+真实 Android init 仍负责加载自己的策略。见[构建和测试](README.md)。
+
+## 哪些取决于板子和 vendor 镜像
+
+| 能力 | 兼容对象 |
+| --- | --- |
+| DMA-BUF、DMA heaps、sync_file | Linux 共享缓冲区和同步机制。分配器给出 FD，GPU、显示和视频驱动导入同一块内存，fence 表示操作完成。C1 扩展 system、CMA 的非缓存及 system 的 DMA32 变体，见 `d0062d689`。仅设备名一致不足以保证缓存一致性和设备可访问性 |
+| Mali、DRM、IOMMU | Mali 用户态库要匹配 /dev/mali0 的 ioctl 版本和 CSF 固件。用 Rockchip `6a5516669040f4734b5a17bf347c5d78977498a5` 的 g18p0 / UK 1.18 适配该接口，见 `7399c9cdf`。DRM 提供显示接口，IOMMU 映射设备地址。gpu_mem_total 是统计事件，不负责绘制 |
+| MPP、RGA、OP-TEE | Rockchip MPP 供视频编解码；RGA 做图像拷贝、缩放和格式转换；OP-TEE 提供可信应用通信。真实能力取决于设备树、固件、用户态库和服务是否匹配 |
+
+换全志等 SoC 时可复用 Binder、ashmem、策略隔离和存储测试；图形与媒体路径要按
+新板 BSP 和 Android vendor HAL 重新匹配。重命名设备节点无法转换 ioctl 协议。
+QEMU 测试覆盖接口和选定的拒绝行为，不能代替板端 Android 开机、显示和编解码验收。

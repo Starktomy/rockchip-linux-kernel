@@ -1,5 +1,7 @@
 # C1 / RK3588 Android container kernel lab
 
+[中文：内核接口来源与 Android 兼容对象](COMPATIBILITY.zh-CN.md)
+
 Develop and test C1 changes on `c1/myt-6.1.141`. The dated and
 `-selinuxns` branches are historical snapshots.
 
