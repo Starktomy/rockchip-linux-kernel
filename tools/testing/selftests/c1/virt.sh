@@ -8,15 +8,13 @@ out=$(realpath "$2")
 here=$(dirname "$(realpath "$0")")
 v=$(mktemp -d)
 trap 'rm -rf -- "$v"' EXIT
+bash "$here/build-uapi.sh" "$src" "$out" "$v/c1-uapi"
 flags=()
-if grep -qx 'CONFIG_ION_SYSTEM_HEAP=y' "$out/.config"; then
-    flags+=(-DC1_ION -iquote "$src/include/uapi/linux")
-fi
 if grep -qx 'CONFIG_MYT_FS=y' "$out/.config"; then
     flags+=(-DC1_MYT_FS)
 fi
 "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" "${flags[@]}" -O2 -Wall -Wextra -Werror -static \
-    -I"$src/drivers/staging/android/uapi" "$here/virt-init.c" -o "$v/init"
+    "$here/virt-init.c" -o "$v/init"
 truncate -s 16M "$v/disk"
 mke2fs -q -t ext4 -b 4096 -O ^orphan_file -F "$v/disk"
 cat > "$v/spec" <<SPEC
@@ -27,10 +25,11 @@ dir /proc 0755 0 0
 dir /mnt 0755 0 0
 dir /c1-virt-only 0700 0 0
 file /init $v/init 0755 0 0
+file /c1-uapi $v/c1-uapi 0755 0 0
 file /disk $v/disk 0600 0 0
 SPEC
 "$out/usr/gen_init_cpio" "$v/spec" | gzip -1 > "$v/ramfs.gz"
-sha256sum "$out/arch/arm64/boot/Image"
+sha256sum "$out/arch/arm64/boot/Image" "$v/c1-uapi"
 timeout 60 qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3,accel=tcg \
     -cpu cortex-a76 -smp 2 -m 4096 -nodefaults -no-reboot -display none \
     -serial stdio -monitor none -nic none -kernel "$out/arch/arm64/boot/Image" \

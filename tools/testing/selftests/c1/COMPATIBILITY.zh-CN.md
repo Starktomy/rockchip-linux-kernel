@@ -40,10 +40,43 @@ selinuxfs 设备不同，再 exec 原 /init。它不加载宿主策略，不修�
 
 | 能力 | 兼容对象 |
 | --- | --- |
-| DMA-BUF、DMA heaps、sync_file | Linux 共享缓冲区和同步机制。分配器给出 FD，GPU、显示和视频驱动导入同一块内存，fence 表示操作完成。C1 扩展 system、CMA 的非缓存及 system 的 DMA32 变体，见 `d0062d689`。仅设备名一致不足以保证缓存一致性和设备可访问性 |
+| DMA-BUF、DMA heaps、sync_file | Linux 共享缓冲区和同步机制。分配器给出 FD，GPU、显示和视频驱动导入同一块内存，fence 表示操作完成。正式配置选择 Rockchip Android 的四个 system 和两个 CMA 出口，见下文。仅设备名一致不足以保证缓存一致性和设备可访问性 |
 | Mali、DRM、IOMMU | Mali 用户态库要匹配 /dev/mali0 的 ioctl 版本和 CSF 固件。用 Rockchip `6a5516669040f4734b5a17bf347c5d78977498a5` 的 g18p0 / UK 1.18 适配该接口，见 `7399c9cdf`。DRM 提供显示接口，IOMMU 映射设备地址。gpu_mem_total 是统计事件，不负责绘制 |
 | MPP、RGA、OP-TEE | Rockchip MPP 供视频编解码；RGA 做图像拷贝、缩放和格式转换；OP-TEE 提供可信应用通信。真实能力取决于设备树、固件、用户态库和服务是否匹配 |
 
 换全志等 SoC 时可复用 Binder、ashmem、策略隔离和存储测试；图形与媒体路径要按
 新板 BSP 和 Android vendor HAL 重新匹配。重命名设备节点无法转换 ioctl 协议。
 QEMU 测试覆盖接口和选定的拒绝行为，不能代替板端 Android 开机、显示和编解码验收。
+
+## C1 的 Rockchip DMA heaps
+
+在 `drivers/dma-buf/heaps/`，Rockchip Linux 基线就包含
+[rk_system_heap.c](https://github.com/rockchip-linux/kernel/blob/b4ef083dc0c3608e744deabb43dc6b781aadbe6e/drivers/dma-buf/heaps/rk_system_heap.c)
+和 [rk_cma_heap.c](https://github.com/rockchip-linux/kernel/blob/b4ef083dc0c3608e744deabb43dc6b781aadbe6e/drivers/dma-buf/heaps/rk_cma_heap.c)，
+但基线 Makefile 选择通用文件。原厂 6.1.141 的 `modules.builtin` 和内核初始化符号
+都指向 `page_pool`、`rk_system_heap`、`rk_cma_heap`。这些是内建对象，
+不用加载同名 .ko。不要同时开启另一个框架 `DMABUF_HEAPS_ROCKCHIP`。
+
+选用 TinkerBoard 公开 Rockchip Android 内核的
+[同步回收版本](https://github.com/TinkerBoard-Android/rockchip-android-kernel/tree/fb2d52f3411303705fbe69b532c2dc94458de9d4/drivers/dma-buf/heaps)
+作为驱动移植参考，宿主仍基于 Rockchip Linux 6.1.141。该参考快照当时是
+6.1.118；两个驱动的初始化行号 824、619 和原厂一致。较新的
+[Android 6.1.141 快照](https://github.com/TinkerBoard-Android/rockchip-android-kernel/tree/8ff520d9f64b84f9789f591fa180454a2c861dd4/drivers/dma-buf/heaps)
+保留相同 CMA 文件，system 则已改用异步工作队列。原厂释放函数直接清零并归还页池。
+这些证据能区分两种回收路径，不能确定 MYT 的私有提交。
+
+- [Kbuild](../../../../drivers/dma-buf/heaps/Makefile) 仅在 C1 和 PAGE_POOL
+  同时启用时选择 RK 驱动。旧的无页池实验配置继续用通用驱动。
+- [system](../../../../drivers/dma-buf/heaps/rk_system_heap.c) 默认按 8/4/0 阶分配；
+  4 KiB 页且启用 SWIOTLB 段限制时上限为 6 阶。RK3588 通过 SiP 读 DDR 地址映射，
+  将零阶页按最多八个 bank 交错排列。无固件映射时使用默认位移 12、掩码 7。
+  普通区与 DMA32 分池，同区缓存与写合并出口共用页池，统计只计一次。
+  按 [Rockchip 修复](https://github.com/rockchip-linux/kernel/commit/1f5d7a391647193768b3e72a510fb2debc737d13)
+  去掉 DMA32 分配的 HIGHMEM 标志，并校验块末地址。保留 ION 连续分配及非整块尾页处理。
+- [CMA](../../../../drivers/dma-buf/heaps/rk_cma_heap.c) 的两个出口共用默认 CMA 区。
+  NO_GKI 的 GET_PHYS 只接受同一缓存 CMA 堆导出的 FD。两个驱动在配置好 DMA
+  设备后才允许分配，写合并出口在导出缓冲区前检查首次 DMA 映射结果。
+  保留 Linux BSP 的内建堆生命周期，未引入 Android 的动态堆注销接口。
+
+QEMU 检查 4 KiB 和 283 页缓冲区、非整页长度、偏移重映射、越界拒绝、
+CMA FD 归属和页池复用。它不验证真实的 SiP 返回值、GPU/MPP 导入或 DMA 一致性。

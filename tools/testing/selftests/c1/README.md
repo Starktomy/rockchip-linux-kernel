@@ -32,6 +32,9 @@ initramfs files without a network interface or host device passthrough.
 
 - `C1-VIRT-PASS`: Binder 1–36, ashmem, six DMA heaps, handle-free ION,
   page recycling, loop, device mapper, ext4 and two layered mount profiles.
+  The full profile links Rockchip's rk_system_heap and rk_cma_heap. The
+  device test checks 283-page buffers, nonzero mapping offsets and bounds,
+  and checks the CMA query with same-heap and foreign FDs under NO_GKI.
   The optional MYT_FS profile uses the legacy directory mount name `erofs`
   and its internal xattr namespace. It excludes standard block EROFS;
   ordinary OverlayFS keeps its own configuration. Standard permissions,
@@ -52,6 +55,37 @@ initramfs files without a network interface or host device passthrough.
   second stage and Binder checks.
   No Android policy or firmware is included. A successful load does not
   establish Android boot or complete policy coverage.
+
+## Compare against a running C1
+
+Build the standalone device test using the same compiler and full profile
+as virt.sh. It uses its own buffers and opens Binder devices only to query
+their version and device numbers. It has no mount, shutdown, module loading
+or policy operations. Only the VM checks exact pool deltas and the ION
+length overflow case. Do not use the VM init as the board probe.
+
+~~~sh
+bash tools/testing/selftests/c1/build-uapi.sh "$PWD" "$out" "$out/c1-uapi"
+bash tools/testing/selftests/c1/virt.sh "$PWD" "$out" >"$out/virt.log" 2>&1
+~~~
+
+Copy only c1-uapi to the test board. In a private directory on the board:
+
+~~~sh
+sha256sum ./c1-uapi >stock-uapi.log
+sudo ./c1-uapi >>stock-uapi.log
+~~~
+
+Copy stock-uapi.log back and compare it with the guest log:
+
+~~~sh
+python3 tools/testing/selftests/c1/compare-uapi.py stock-uapi.log "$out/virt.log"
+~~~
+
+The comparison requires identical test binaries and all 16 common success
+markers. ION initial zeroing is reported separately for each mask and
+cache mode. Only the Boolean result is logged. The candidate must always
+return zeroed pages even if a stock allocation did not.
 
 The namespace code is an experimental port of Stephen Smalley's
 [selinuxfs-unshare tree](https://github.com/stephensmalley/selinux-kernel/tree/1d9c9c83eb15443d8c4d8f91baa97fb25666c6c2/security/selinux),
