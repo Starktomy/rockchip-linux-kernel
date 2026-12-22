@@ -29,6 +29,31 @@ static int read_flag(const char *path)
 	return v - '0';
 }
 
+static int initial_mount(void)
+{
+#ifdef C1_PIDNS
+	char v;
+	int fd = open(SE "/unshare", O_RDONLY);
+
+	MUST(fd >= 0 && read(fd, &v, 1) == -1 && errno == EINVAL);
+	close(fd);
+	return !access(SE "/maxns", F_OK) && !access(SE "/maxnsdepth", F_OK);
+#else
+	return read_flag(SE "/unshare") == 0;
+#endif
+}
+
+static int private_mount(void)
+{
+#ifdef C1_PIDNS
+	return access(SE "/unshare", F_OK) < 0 && errno == ENOENT &&
+	       access(SE "/maxns", F_OK) < 0 && errno == ENOENT &&
+	       access(SE "/maxnsdepth", F_OK) < 0 && errno == ENOENT;
+#else
+	return read_flag(SE "/unshare") == 1;
+#endif
+}
+
 static void one(const char *path)
 {
 	int fd = open(path, O_WRONLY);
@@ -159,8 +184,8 @@ static void reuse_slot(void)
 				break;
 			usleep(25000);
 		}
-		MUST(read_flag(SE "/unshare") == 1);
 		mount_state();
+		MUST(private_mount());
 		load_policy("/a.bin");
 		MUST(chmod("/target", 0600) == -1 && errno == EACCES);
 		_exit(0);
@@ -188,7 +213,7 @@ static int start_container(void *arg)
 	MUST(!mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL));
 #ifdef C1_PIDNS
 	/* The inherited mount is still the parent's superblock. */
-	MUST(se_dev() == test->host && read_flag(SE "/unshare") == 1);
+	MUST(se_dev() == test->host && initial_mount());
 	write_expect(SE "/enforce", "1", EPERM);
 #endif
 	MUST(!umount(SE));
@@ -214,7 +239,7 @@ static void container_test(dev_t host, int expected, int guest)
 #ifdef C1_PIDNS
 	if (expected) {
 		MUST(pid == -1 && errno == ENOSPC);
-		MUST(se_dev() == host && read_flag(SE "/unshare") == 0);
+		MUST(se_dev() == host && initial_mount());
 		return;
 	}
 #endif
@@ -222,7 +247,7 @@ static void container_test(dev_t host, int expected, int guest)
 	MUST(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
 	MUST(WEXITSTATUS(status) == expected);
 	MUST(se_dev() == host && read_flag(SE "/enforce") == 1);
-	MUST(read_flag(SE "/unshare") == 0);
+	MUST(initial_mount());
 	MUST(!chmod("/target", 0600));
 	MUST(unlink("/target") == -1 && errno == EACCES);
 }
@@ -254,17 +279,18 @@ static void check_creation(int denied)
 
 	if (denied) {
 		MUST(pid < 0 && errno == EACCES);
-		puts("NS-OK parent security:unshare denial stopped clone");
+		MUST(unshare(CLONE_NEWPID) == -1 && errno == EACCES);
+		puts("NS-OK parent security:unshare denial stopped clone and unshare");
 	} else {
 		MUST(pid > 0 && waitpid(pid, &status, 0) == pid);
 		MUST(WIFEXITED(status) && !WEXITSTATUS(status));
 		puts("NS-OK child policy loaded before host policy");
 	}
 	MUST(se_dev() == parent && read_flag(SE "/enforce") == enforcing);
-	MUST(read_flag(SE "/unshare") == 0);
+	MUST(initial_mount());
 }
 
-static void deferred_test(dev_t host)
+static void unshare_test(dev_t host)
 {
 	int status;
 	pid_t supervisor = fork();
@@ -272,22 +298,27 @@ static void deferred_test(dev_t host)
 	MUST(supervisor >= 0);
 	if (!supervisor) {
 		pid_t child;
+		dev_t fresh;
 
 		MUST(!unshare(CLONE_NEWNS | CLONE_NEWPID));
 		MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
-		MUST(read_flag(SE "/unshare") == 0);
+		MUST(se_dev() == host && initial_mount());
+		write_expect(SE "/enforce", "1", EPERM);
+		mount_state();
+		fresh = se_dev();
+		MUST(fresh != host && private_mount() && read_flag(SE "/enforce") == 0);
+		load_policy("/b.bin");
 		child = fork();
 		MUST(child >= 0);
 		if (!child) {
-			dev_t fresh;
 			pid_t worker;
 
-			MUST(getpid() == 1 && read_flag(SE "/unshare") == 1);
-			MUST(se_dev() == host);
+			MUST(getpid() == 1 && private_mount());
+			MUST(se_dev() == fresh && read_flag(SE "/enforce") == 1);
+			MUST(mkdir("/blocked", 0700) < 0 && errno == EACCES);
+			MUST(!umount(SE));
 			mount_state();
-			fresh = se_dev();
-			MUST(fresh != host && read_flag(SE "/enforce") == 0);
-			load_policy("/b.bin");
+			MUST(se_dev() == fresh && private_mount());
 			worker = fork();
 			MUST(worker >= 0);
 			if (!worker) {
@@ -298,18 +329,20 @@ static void deferred_test(dev_t host)
 			}
 			MUST(waitpid(worker, &status, 0) == worker);
 			MUST(WIFEXITED(status) && !WEXITSTATUS(status));
-			MUST(!unshare(CLONE_NEWPID));
-			MUST(fork() == -1 && errno == ENOSPC);
+			MUST(unshare(CLONE_NEWPID) == -1 && errno == ENOSPC);
+			MUST(mkdir("/blocked", 0700) < 0 && errno == EACCES);
 			MUST(read_flag(SE "/enforce") == 1);
 			_exit(0);
 		}
 		MUST(waitpid(child, &status, 0) == child && WIFEXITED(status));
-		MUST(!WEXITSTATUS(status) && read_flag(SE "/unshare") == 0);
+		MUST(!WEXITSTATUS(status) && private_mount());
+		MUST(se_dev() == fresh && read_flag(SE "/enforce") == 1);
+		MUST(mkdir("/blocked", 0700) < 0 && errno == EACCES);
 		_exit(0);
 	}
 	MUST(waitpid(supervisor, &status, 0) == supervisor && WIFEXITED(status));
 	MUST(!WEXITSTATUS(status) && se_dev() == host);
-	puts("NS-OK unshare + fork: launcher unchanged, PID 1 isolated, nested quota enforced");
+	puts("NS-OK unshare: private before fork, inherited by PID 1, retained after exit");
 }
 #endif
 
@@ -325,7 +358,7 @@ static void first_stage(int argc, char **argv)
 	one(SE "/enforce");
 	puts("NS-OK clone: direct /init received private SELinux state without wrapper");
 #endif
-	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
+	MUST(private_mount() && read_flag(SE "/enforce") == 1);
 	if (!strcmp(argv[4], "guest")) {
 		write_policy("/guest.bin");
 		_exit(0);
@@ -338,7 +371,7 @@ static void first_stage(int argc, char **argv)
 
 static void second_stage(void)
 {
-	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
+	MUST(private_mount() && read_flag(SE "/enforce") == 1);
 	MUST(chmod("/target", 0600) == -1 && errno == EACCES);
 	MUST(unlink("/target") == -1 && errno == EACCES);
 	binder_test();
@@ -365,7 +398,7 @@ int main(int argc, char **argv)
 	MUST(argc == 1);
 	MUST(!mount("sysfs", "/sys", "sysfs", 0, NULL));
 	mount_state();
-	MUST(read_flag(SE "/unshare") == 0);
+	MUST(initial_mount());
 #ifdef C1_PIDNS
 	MUST(!access(SE "/maxns", F_OK) && !access(SE "/maxnsdepth", F_OK));
 #ifdef C1_POLICY33
@@ -405,7 +438,7 @@ int main(int argc, char **argv)
 		MUST(!unshare(CLONE_NEWNS));
 		MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
 		one(SE "/unshare");
-		MUST(se_dev() == host && read_flag(SE "/unshare") == 1);
+		MUST(se_dev() == host);
 #ifdef C1_NS61
 		write_expect(SE "/load", "x", EPERM);
 		write_expect(SE "/enforce", "1", EPERM);
@@ -415,10 +448,14 @@ int main(int argc, char **argv)
 #endif
 		mount_state();
 		dev_t child = se_dev();
-		MUST(child != host && read_flag(SE "/unshare") == 1);
+		MUST(child != host && private_mount());
 		load_policy(i == 1 ? "/a.bin" : "/b.bin");
 #ifdef C1_NS61
+#ifdef C1_PIDNS
+		MUST(unshare(CLONE_NEWPID) == -1 && errno == ENOSPC);
+#else
 		write_expect(SE "/unshare", "1", ENOSPC);
+#endif
 		MUST(se_dev() == child && read_flag(SE "/enforce") == 1);
 #endif
 		MUST(write(ready[1], &child, sizeof(child)) == sizeof(child));
@@ -441,11 +478,11 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 2; i++)
 		MUST(read(ready[0], &ids[i], sizeof(dev_t)) == sizeof(dev_t));
 	MUST(ids[0] != ids[1]);
-	MUST(read_flag(SE "/enforce") == 1 && read_flag(SE "/unshare") == 0 && se_dev() == host);
+	MUST(read_flag(SE "/enforce") == 1 && initial_mount() && se_dev() == host);
 	puts("NS-OK two concurrent children, three distinct selinuxfs instances");
 #ifdef C1_NS61
 	write_expect(SE "/unshare", "1", ENOSPC);
-	MUST(se_dev() == host && read_flag(SE "/unshare") == 0);
+	MUST(se_dev() == host && initial_mount());
 	for (int i = 0; i < 2; i++) {
 		close(pair[i][1]);
 		pass_fd(pair[i][0], 0);
@@ -469,7 +506,7 @@ int main(int argc, char **argv)
 #ifdef C1_PIDNS
 	puts("NS-OK clone refused on exhausted namespace quota");
 	write_expect(SE "/maxns", "6", 0);
-	deferred_test(host);
+	unshare_test(host);
 #else
 	puts("NS-OK PID 1 refused exec on exhausted namespace quota");
 	write_expect(SE "/maxns", "3", 0);

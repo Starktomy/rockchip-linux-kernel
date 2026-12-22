@@ -128,9 +128,11 @@ config SECURITY_SELINUX_PIDNS
 	bool "Start non-initial PID 1 in a child SELinux policy namespace"
 	depends on SECURITY_SELINUX_NS && PID_NS
 	help
-	  Opt-in container host ABI. Install a fresh SELinux state on the
-	  new PID 1 before it can run, for clone and unshare followed by
-	  fork alike. The parent policy continues to apply. Creation requires
+	  Opt-in container host ABI. With CLONE_NEWPID, clone gives its
+	  child a new policy state; unshare changes the caller immediately
+	  and subsequent children inherit that state. Only the initial
+	  selinuxfs has the write-only unshare operation and quota files.
+	  The parent policy continues to apply. Creation requires
 	  security:unshare and fails if namespace limits have been reached.
 	  The child must mount selinuxfs to see its own policy and mode.
 	  This does not switch the credentials of a setns caller.

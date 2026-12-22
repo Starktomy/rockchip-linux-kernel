@@ -317,6 +317,7 @@ static const struct file_operations sel_disable_ops = {
 };
 
 #ifdef CONFIG_SECURITY_SELINUX_NS
+#ifndef CONFIG_SECURITY_SELINUX_PIDNS
 static ssize_t sel_read_unshare(struct file *filp, char __user *buf,
 				size_t count, loff_t *ppos)
 {
@@ -329,6 +330,8 @@ static ssize_t sel_read_unshare(struct file *filp, char __user *buf,
 		tmpbuf[0] = '1';
 	return simple_read_from_buffer(buf, count, ppos, tmpbuf, 1);
 }
+
+#endif
 
 static ssize_t sel_write_unshare(struct file *file, const char __user *buf,
 				 size_t count, loff_t *ppos)
@@ -392,7 +395,9 @@ out:
 }
 
 static const struct file_operations sel_unshare_ops = {
+#ifndef CONFIG_SECURITY_SELINUX_PIDNS
 	.read		= sel_read_unshare,
+#endif
 	.write		= sel_write_unshare,
 	.llseek		= generic_file_llseek,
 };
@@ -2370,6 +2375,7 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 		files = kmemdup(selinux_files, sizeof(selinux_files), GFP_KERNEL);
 		if (!files)
 			return -ENOMEM;
+		files[SEL_UNSHARE].name = NULL;
 		files[SEL_MAXNS].name = NULL;
 		files[SEL_MAXNSDEPTH].name = NULL;
 		ret = simple_fill_super(sb, SELINUX_MAGIC, files);

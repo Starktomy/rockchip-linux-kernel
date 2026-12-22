@@ -2355,6 +2355,12 @@ static __latent_entropy struct task_struct *copy_process(
 	retval = copy_namespaces(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_mm;
+	/* A pending PID namespace from unshare already has its policy. */
+	if (clone_flags & CLONE_NEWPID) {
+		retval = selinux_pidns_init(p);
+		if (retval)
+			goto bad_fork_cleanup_namespaces;
+	}
 	retval = copy_io(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_namespaces;
@@ -2370,13 +2376,6 @@ static __latent_entropy struct task_struct *copy_process(
 		if (IS_ERR(pid)) {
 			retval = PTR_ERR(pid);
 			goto bad_fork_cleanup_thread;
-		}
-
-		/* Also covers the first fork after unshare(CLONE_NEWPID). */
-		if (pid->level && is_child_reaper(pid)) {
-			retval = selinux_pidns_init(p);
-			if (retval)
-				goto bad_fork_free_pid;
 		}
 	}
 
@@ -3290,7 +3289,12 @@ int ksys_unshare(unsigned long unshare_flags)
 	if (new_cred) {
 		err = set_cred_ucounts(new_cred);
 		if (err)
-			goto bad_unshare_cleanup_cred;
+			goto bad_unshare_cleanup_nsproxy;
+	}
+	if (unshare_flags & CLONE_NEWPID) {
+		err = selinux_pidns_unshare(&new_cred);
+		if (err)
+			goto bad_unshare_cleanup_nsproxy;
 	}
 
 	if (new_fs || new_fd || do_sysvsem || new_cred || new_nsproxy) {
@@ -3328,14 +3332,18 @@ int ksys_unshare(unsigned long unshare_flags)
 		task_unlock(current);
 
 		if (new_cred) {
-			/* Install the new user namespace */
+			/* Install the prepared user namespace and security state. */
 			commit_creds(new_cred);
 			new_cred = NULL;
 		}
 	}
 
 	perf_event_namespaces(current);
+	goto bad_unshare_cleanup_cred;
 
+bad_unshare_cleanup_nsproxy:
+	if (new_nsproxy)
+		put_nsproxy(new_nsproxy);
 bad_unshare_cleanup_cred:
 	if (new_cred)
 		put_cred(new_cred);

@@ -7824,29 +7824,42 @@ err:
 }
 
 #ifdef CONFIG_SECURITY_SELINUX_PIDNS
-/*
- * copy_creds() has installed private credentials on the unpublished
- * child. Never use commit_creds() here: current is still the launcher.
- * The normal fork unwind releases the state even on a later failure.
- */
-int selinux_pidns_init(struct task_struct *child)
+static int selinux_pidns_create(const struct cred *cred)
 {
-	const struct cred *cred = unrcu_pointer(child->real_cred);
 	int rc;
-
-	if (!init_selinux_state)
-		return 0;
-	if (WARN_ON_ONCE(cred == current_cred() ||
-			 cred != unrcu_pointer(child->cred)))
-		return -EINVAL;
 
 	rc = avc_has_perm(current_selinux_state, current_sid(),
 			  SECINITSID_SECURITY, SECCLASS_SECURITY,
 			  SECURITY__UNSHARE, NULL);
 	if (rc)
 		return rc;
-
 	return selinux_state_create(cred);
+}
+
+/* copy_creds() has installed private credentials on the unpublished child. */
+int selinux_pidns_init(struct task_struct *child)
+{
+	const struct cred *cred = unrcu_pointer(child->real_cred);
+
+	if (!init_selinux_state)
+		return 0;
+	if (WARN_ON_ONCE(cred == current_cred() ||
+			 cred != unrcu_pointer(child->cred)))
+		return -EINVAL;
+	return selinux_pidns_create(cred);
+}
+
+/* ksys_unshare() commits these credentials only after all checks succeed. */
+int selinux_pidns_unshare(struct cred **new)
+{
+	if (!init_selinux_state)
+		return 0;
+	if (!*new) {
+		*new = prepare_creds();
+		if (!*new)
+			return -ENOMEM;
+	}
+	return selinux_pidns_create(*new);
 }
 #endif
 
