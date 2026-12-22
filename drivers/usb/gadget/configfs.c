@@ -22,16 +22,20 @@ void acc_disconnect(void);
 #endif
 static struct class *android_class;
 static struct device *android_device;
+static DEFINE_MUTEX(android_device_lock);
 static int index;
 static int gadget_index;
 
 struct device *create_function_device(char *name)
 {
-	if (android_device && !IS_ERR(android_device))
-		return device_create(android_class, android_device,
-			MKDEV(0, index++), NULL, name);
-	else
-		return ERR_PTR(-EINVAL);
+	struct device *dev = ERR_PTR(-ENODEV);
+
+	mutex_lock(&android_device_lock);
+	if (android_device)
+		dev = device_create(android_class, android_device,
+				    MKDEV(0, index++), NULL, "%s", name);
+	mutex_unlock(&android_device_lock);
+	return dev;
 }
 EXPORT_SYMBOL_GPL(create_function_device);
 #endif
@@ -1783,8 +1787,6 @@ static int android_device_create(struct gadget_info *gi)
 		return PTR_ERR(gi->dev);
 
 	dev_set_drvdata(gi->dev, gi);
-	if (!android_device)
-		android_device = gi->dev;
 
 	attrs = android_usb_attributes;
 	while ((attr = *attrs++)) {
@@ -1792,12 +1794,15 @@ static int android_device_create(struct gadget_info *gi)
 
 		err = device_create_file(gi->dev, attr);
 		if (err) {
-			device_destroy(gi->dev->class,
-				       gi->dev->devt);
+			device_unregister(gi->dev);
 			return err;
 		}
 	}
 
+	mutex_lock(&android_device_lock);
+	if (!android_device)
+		android_device = gi->dev;
+	mutex_unlock(&android_device_lock);
 	return 0;
 }
 
@@ -1809,7 +1814,12 @@ static void android_device_destroy(struct gadget_info *gi)
 	attrs = android_usb_attributes;
 	while ((attr = *attrs++))
 		device_remove_file(gi->dev, attr);
-	device_destroy(gi->dev->class, gi->dev->devt);
+	mutex_lock(&android_device_lock);
+	if (android_device == gi->dev)
+		android_device = NULL;
+	mutex_unlock(&android_device_lock);
+	cancel_work_sync(&gi->work);
+	device_unregister(gi->dev);
 }
 #else
 static inline int android_device_create(struct gadget_info *gi)
