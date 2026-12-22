@@ -5,6 +5,13 @@
 
 menu "Misc devices"
 
+config UID_SYS_STATS
+	bool "Android per-UID CPU and I/O accounting"
+	depends on TASK_XACCT && TASK_IO_ACCOUNTING && PROC_FS
+	help
+	  Provide Android's uid_cputime, uid_io and uid_procstat proc files.
+	  Each PID namespace accounts its own tasks independently.
+
 source "drivers/misc/rk628/Kconfig"
 
 config RK803

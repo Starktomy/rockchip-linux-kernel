@@ -11,6 +11,7 @@
 
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
+#include <linux/uid_sys_stats.h>
 #include <linux/user_namespace.h>
 #include <linux/syscalls.h>
 #include <linux/cred.h>
@@ -125,6 +126,7 @@ static void delayed_free_pidns(struct rcu_head *p)
 {
 	struct pid_namespace *ns = container_of(p, struct pid_namespace, rcu);
 
+	uid_sys_stats_free(ns);
 	dec_pid_namespaces(ns->ucounts);
 	put_user_ns(ns->user_ns);
 

@@ -24,6 +24,9 @@ struct pid_namespace {
 	struct kmem_cache *pid_cachep;
 	unsigned int level;
 	struct pid_namespace *parent;
+#ifdef CONFIG_UID_SYS_STATS
+	struct uid_sys_stats *uid_stats;
+#endif
 #ifdef CONFIG_BSD_PROCESS_ACCT
 	struct fs_pin *bacct;
 #endif

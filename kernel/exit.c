@@ -30,6 +30,7 @@
 #include <linux/binfmts.h>
 #include <linux/nsproxy.h>
 #include <linux/pid_namespace.h>
+#include <linux/uid_sys_stats.h>
 #include <linux/ptrace.h>
 #include <linux/profile.h>
 #include <linux/mount.h>
@@ -853,6 +854,7 @@ void __noreturn do_exit(long code)
 	audit_free(tsk);
 
 	tsk->exit_code = code;
+	uid_sys_stats_exit(tsk);
 	taskstats_exit(tsk, group_dead);
 
 	exit_mm();

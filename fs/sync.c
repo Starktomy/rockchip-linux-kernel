@@ -210,6 +210,9 @@ static int do_fsync(unsigned int fd, int datasync)
 
 	if (f.file) {
 		ret = vfs_fsync(f.file, datasync);
+#ifdef CONFIG_UID_SYS_STATS
+		current->ioac.syscfs++;
+#endif
 		fdput(f);
 	}
 	return ret;
