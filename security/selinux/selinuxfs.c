@@ -87,21 +87,6 @@ struct selinux_fs_info {
 	struct super_block *sb;
 };
 
-static int selinux_fs_info_create(struct super_block *sb)
-{
-	struct selinux_fs_info *fsi;
-
-	fsi = kzalloc(sizeof(*fsi), GFP_KERNEL);
-	if (!fsi)
-		return -ENOMEM;
-
-	fsi->last_ino = SEL_INO_NEXT - 1;
-	fsi->state = get_selinux_state(current_selinux_state);
-	fsi->sb = sb;
-	sb->s_fs_info = fsi;
-	return 0;
-}
-
 static void selinux_fs_info_free(struct super_block *sb)
 {
 	struct selinux_fs_info *fsi = sb->s_fs_info;
@@ -2373,15 +2358,14 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 		/* last one */ {"", NULL, 0}
 	};
 
-	ret = selinux_fs_info_create(sb);
-	if (ret)
-		goto err;
+	fsi = sb->s_fs_info;
+	fsi->sb = sb;
+	fsi->last_ino = SEL_INO_NEXT - 1;
 
 	ret = simple_fill_super(sb, SELINUX_MAGIC, selinux_files);
 	if (ret)
 		goto err;
 
-	fsi = sb->s_fs_info;
 	fsi->bool_dir = sel_make_dir(sb->s_root, BOOL_DIR_NAME, &fsi->last_ino);
 	if (IS_ERR(fsi->bool_dir)) {
 		ret = PTR_ERR(fsi->bool_dir);
@@ -2472,16 +2456,33 @@ err:
 static int selinuxfs_compare(struct super_block *sb, struct fs_context *fc)
 {
 	struct selinux_fs_info *fsi = sb->s_fs_info;
+	struct selinux_fs_info *wanted = fc->s_fs_info;
 
-	return (current_selinux_state == fsi->state);
+	return wanted->state == fsi->state;
 }
 
 static int sel_get_tree(struct fs_context *fc)
 {
+	struct selinux_fs_info *fsi;
 	struct super_block *sb;
 	int err;
 
+	/*
+	 * sget_fc() publishes the superblock before sel_fill_super().
+	 * Install the immutable match key under sb_lock as part of that
+	 * publication. On error or a match the context retains ownership.
+	 */
+	fsi = kzalloc(sizeof(*fsi), GFP_KERNEL);
+	if (!fsi)
+		return -ENOMEM;
+	fsi->state = get_selinux_state(current_selinux_state);
+	fc->s_fs_info = fsi;
 	sb = sget_fc(fc, selinuxfs_compare, set_anon_super_fc);
+	if (fc->s_fs_info) {
+		fc->s_fs_info = NULL;
+		put_selinux_state(fsi->state);
+		kfree(fsi);
+	}
 	if (IS_ERR(sb))
 		return PTR_ERR(sb);
 
@@ -2510,8 +2511,9 @@ static int sel_init_fs_context(struct fs_context *fc)
 
 static void sel_kill_sb(struct super_block *sb)
 {
-	selinux_fs_info_free(sb);
+	/* Remove from fs_supers under sb_lock before releasing the key. */
 	kill_litter_super(sb);
+	selinux_fs_info_free(sb);
 }
 
 static struct file_system_type sel_fs_type = {
