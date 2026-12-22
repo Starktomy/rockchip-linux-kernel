@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+config LGINPUT
+	bool "C1 Android instance input devices"
+	depends on ARM64 && INPUT=y && INPUT_EVDEV=y
+	help
+	  Provide 30 independent C1 touchscreen/keypad pairs. Give each
+	  instance only its own control node and two evdev nodes. Control
+	  writes produce real input events; keep these devices away from
+	  desktop seats. Say N on general-purpose systems.
