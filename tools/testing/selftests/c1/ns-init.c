@@ -174,9 +174,78 @@ static void reuse_slot(void)
 	}
 	MUST(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
 }
+
+/*
+ * Run the wrapper like an OCI runtime: private PID/mount namespaces, a
+ * container procfs and no host selinuxfs bind. The next exec is our test
+ * double for first-stage init; it must own the first visible mount.
+ */
+struct launch {
+	dev_t host;
+	int guest;
+};
+
+static int start_container(void *arg)
+{
+	const struct launch *test = arg;
+	char host[32];
+
+	MUST(getpid() == 1);
+	MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+	MUST(!mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL));
+	MUST(!umount(SE));
+	snprintf(host, sizeof(host), "%llu", (unsigned long long)test->host);
+	execl("/c1-preinit", "/c1-preinit", "/init", "--first-stage", host,
+	      "androidboot.c1=test value", test->guest ? "guest" : "synthetic", NULL);
+	MUST(0);
+	return 1;
+}
+
+static void container_test(dev_t host, int expected, int guest)
+{
+	static char stack[128 * 1024] __attribute__((aligned(16)));
+	struct launch test = {host, guest};
+	int status;
+	pid_t pid = clone(start_container, stack + sizeof(stack),
+			  CLONE_NEWPID | CLONE_NEWNS | SIGCHLD, &test);
+
+	MUST(pid > 0);
+	MUST(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+	MUST(WEXITSTATUS(status) == expected);
+	MUST(se_dev() == host && read_flag(SE "/enforce") == 1);
+	MUST(read_flag(SE "/unshare") == 0);
+	MUST(!chmod("/target", 0600));
+	MUST(unlink("/target") == -1 && errno == EACCES);
+}
+
+static void first_stage(int argc, char **argv)
+{
+	MUST(argc == 5 && !strcmp(argv[0], "/init"));
+	MUST(!strcmp(argv[3], "androidboot.c1=test value"));
+	MUST(access(SE "/unshare", F_OK) == -1 && errno == ENOENT);
+	mount_state();
+	MUST(se_dev() != (dev_t)strtoull(argv[2], NULL, 10));
+	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
+	if (!strcmp(argv[4], "guest")) {
+		write_policy("/guest.bin");
+		_exit(0);
+	}
+	MUST(!strcmp(argv[4], "synthetic"));
+	write_policy("/a.bin");
+	execl("/init", "/init", "--second-stage", NULL);
+	MUST(0);
+}
+
+static void second_stage(void)
+{
+	MUST(read_flag(SE "/unshare") == 1 && read_flag(SE "/enforce") == 1);
+	MUST(chmod("/target", 0600) == -1 && errno == EACCES);
+	MUST(unlink("/target") == -1 && errno == EACCES);
+	_exit(0);
+}
 #endif
 
-int main(void)
+int main(int argc, char **argv)
 {
 	int release[2], ready[2], status;
 	dev_t host, ids[2];
@@ -184,6 +253,15 @@ int main(void)
 	if (getpid() != 1 || access("/ns-virt-only", F_OK))
 		return 2;
 	setbuf(stdout, NULL);
+#ifdef C1_NS61
+	if (argc > 1 && !strcmp(argv[1], "--first-stage"))
+		first_stage(argc, argv);
+	if (argc == 2 && !strcmp(argv[1], "--second-stage"))
+		second_stage();
+#else
+	(void)argv;
+#endif
+	MUST(argc == 1);
 	MUST(!mount("sysfs", "/sys", "sysfs", 0, NULL));
 	mount_state();
 	MUST(read_flag(SE "/unshare") == 0);
@@ -192,6 +270,8 @@ int main(void)
 	rights(0);
 #ifdef C1_NS61
 	int pair[2][2];
+	int guest = !access("/guest.bin", F_OK);
+
 	write_expect(SE "/maxnsdepth", "33", ERANGE);
 	write_expect(SE "/maxns", "65536", ERANGE);
 	write_expect(SE "/maxnsdepth", "1", 0);
@@ -269,27 +349,16 @@ int main(void)
 		reuse_slot();
 	MUST(se_dev() == host && read_flag(SE "/enforce") == 1);
 	puts("NS-OK reused one child slot six times");
+	write_expect(SE "/maxns", "1", 0);
+	container_test(host, 125, guest);
+	puts("NS-OK PID 1 refused exec on exhausted namespace quota");
 	write_expect(SE "/maxns", "3", 0);
-	if (!access("/guest.bin", R_OK)) {
-		pid_t child = fork();
-		MUST(child >= 0);
-		if (!child) {
-			MUST(!unshare(CLONE_NEWNS));
-			MUST(!mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
-			one(SE "/unshare");
-			mount_state();
-			MUST(se_dev() != host);
-			one(SE "/enforce");
-			MUST(read_flag(SE "/enforce") == 1);
-			write_policy("/guest.bin");
-			_exit(0);
-		}
-		MUST(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-		     !WEXITSTATUS(status));
-		MUST(se_dev() == host && read_flag(SE "/enforce") == 1);
-		MUST(unlink("/target") == -1 && errno == EACCES);
+	container_test(host, 0, guest);
+	puts("NS-OK PID 1 exec, first selinuxfs mount, child enforcing and parent denial");
+	if (guest)
 		puts("NS-OK supplied binary policy loaded under enforcing child; parent denial intact");
-	}
+	else
+		puts("NS-OK second exec retained child and parent restrictions");
 	puts("C1-NS61-PASS");
 #else
 	puts("C1-NS-REFERENCE-PASS");

@@ -33,6 +33,7 @@ cat > "$v/spec" <<SPEC
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /sys 0755 0 0
+dir /proc 0755 0 0
 dir /ns-virt-only 0700 0 0
 file /init $v/init 0755 0 0
 file /target $v/contexts 0644 0 0
@@ -40,6 +41,11 @@ file /parent.bin $v/parent.bin 0400 0 0
 file /a.bin $v/a.bin 0400 0 0
 file /b.bin $v/b.bin 0400 0 0
 SPEC
+if [[ $pass == C1-NS61-PASS ]]; then
+    "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
+        "$here/c1-preinit.c" -o "$v/c1-preinit"
+    echo "file /c1-preinit $v/c1-preinit 0755 0 0" >> "$v/spec"
+fi
 if [[ -n ${C1_TEST_POLICY:-} ]]; then
     test "$pass" = C1-NS61-PASS
     cp -- "$C1_TEST_POLICY" "$v/guest.bin"

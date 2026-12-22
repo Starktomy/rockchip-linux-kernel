@@ -1,12 +1,16 @@
 # C1 / RK3588 Android container kernel lab
 
+Develop and test C1 changes on `c1/myt-6.1.141`. The dated and
+`-selinuxns` branches are historical snapshots.
+
 Base: Rockchip develop-6.1, Linux 6.1.141,
 `b4ef083dc0c3608e744deabb43dc6b781aadbe6e`. This is a reproducible
 code baseline, not an assertion about an exact vendor checkout. The next
 two upstream commits touch only a binding document. Those three source
 trees cannot be distinguished by their compiled code alone.
 
-Build on a Linux host with an arm64 GCC cross toolchain and static libc,
+Build on a Linux host with an arm64 GCC cross toolchain and static libc
+(glibc 2.36+ for the new mount API),
 normal kernel build dependencies, QEMU system arm64, e2fsprogs, gzip and
 checkpolicy. Run from the top of the kernel checkout:
 
@@ -33,6 +37,9 @@ initramfs files without a network interface or host device passthrough.
   overrides are not supported.
 - `C1-NS61-PASS`: concurrent SELinux namespaces, duplicate mounts,
   parent constraints, descriptor passing, policy reload, limits and reuse.
+  A second test creates real PID and mount namespaces, starts the wrapper
+  below, and checks the first mount and two execs with a stand-in for init.
+  With only the host slot available, the wrapper must stop before init.
   Optional: set `C1_TEST_POLICY` to a local binary policy smaller than
   1 MiB to test loading inside an additional enforcing guest namespace.
   No Android policy or firmware is included. A successful load does not
@@ -44,9 +51,33 @@ a fork of SELinuxProject/selinux-kernel. It keeps explicit unshare rather
 than changing all PID namespace creation. A trusted launcher must enter a
 private mount namespace, request the new state in the target task before
 exec, and arrange a new selinuxfs mount for that state. Abort on errors;
-never fall back to loading guest policy into host selinuxfs. The tests
-use synthetic policies only inside QEMU. The kernel accepts policy format
-up to 35; the test policies use 33.
+never fall back to loading guest policy into host selinuxfs. The kernel
+accepts policy format up to 35; the synthetic test policies use 33.
+
+## Reference entrypoint for the explicit unshare ABI
+
+Build a static binary outside the source tree:
+
+```sh
+"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -O2 -Wall -Wextra -Werror -static \
+    tools/testing/selftests/c1/c1-preinit.c -o "$out/c1-preinit"
+```
+
+For this kernel only, bind the trusted executable read-only at
+`/c1-preinit` in a container with its own PID namespace and procfs.
+Prepend `/c1-preinit` to the image's complete `Entrypoint` array starting
+with `/init`; preserve all arguments and the instance's `Cmd`. Do not use
+Docker's `--init` or a separate OCI hook: the caller's credentials must
+survive exec into Android PID 1.
+
+The wrapper requires uid 0, mount privileges, the new mount API and host
+policy permission to unshare. It blocks outward mount propagation, uses
+detached selinuxfs mounts to check distinct parent and child devices and
+sets enforcing only on the child. It closes both mounts before exec.
+No writable host selinuxfs bind or guest policy is needed by the wrapper.
+Exit 125 means setup failed; 126 means exec failed. Once exec succeeds,
+the actual init must mount selinuxfs and load its policy. The runtime
+must still verify enforcement and service readiness after boot.
 
 These tests do not exercise the RK3588 hardware, Mali firmware, MPP, TEE,
 board boot chain, or Android boot. Image is not a flashable boot image.
